@@ -858,7 +858,12 @@ def load_current_coupon_oas(start_date: str, end_date: str) -> pd.DataFrame:
 
 
 def build_current_coupon_basis_df(fpath: str | Path = FNAME) -> pd.DataFrame:
-    """Merge the entire available predictor history with current-coupon OAS."""
+    """Merge the entire available predictor history with current-coupon OAS.
+
+    Rows dated on the local run date are dropped: during Asia hours the
+    current-coupon OAS mark for "today" is a stale carry-over (US MBS have
+    not traded), so the analysis runs through t-1.
+    """
     predictors = load_ust_yield_vol_data(fpath)
     start_date = predictors.index.min().strftime("%Y-%m-%d")
     end_date = predictors.index.max().strftime("%Y-%m-%d")
@@ -867,6 +872,10 @@ def build_current_coupon_basis_df(fpath: str | Path = FNAME) -> pd.DataFrame:
     merged = predictors.join(cc, how="inner").dropna().sort_index()
     if merged.empty:
         raise ValueError("No complete overlapping predictor and current-coupon observations.")
+    today = pd.Timestamp.now().normalize()
+    if not merged.empty and merged.index[-1] >= today:
+        merged = merged.loc[merged.index < today]
+        print(f"Excluded run-date mark (stale during Asia hours); sample now ends {merged.index[-1].date()}")
     print(
         f"Current-coupon basis full sample: {len(merged)} observations, "
         f"{merged.index[0].date()} to {merged.index[-1].date()}"
