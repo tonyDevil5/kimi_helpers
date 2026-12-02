@@ -683,11 +683,12 @@ def build_html(spreads: pd.DataFrame, stats: Dict[str, Dict[str, float]],
     block_parts = []
     for n, lbl in zip(MONTHS, slot_names):
         hidden = "" if lbl == default_label else ' style="display:none"'
+        # Rolling slots: full history, no x-window (the generic series is a
+        # continuous front-series, so a maturity window would be misleading).
         fig = fig_history(
             lbl, spreads[n], SLOT_COLORS.get(n, "#2563eb"),
             note=f"rolling generic slot SER{n}/FF{n} "
-                 f"(currently {month_labels[n]})",
-            x_window=_maturity_window(months[n], spreads[n]))
+                 f"(currently {month_labels[n]})")
         block_parts.append(
             f'<div class="struct-block" data-group="month" data-struct="{lbl}"{hidden}>'
             f"{builder.fig_block(fig)}"
@@ -756,14 +757,14 @@ def build_html(spreads: pd.DataFrame, stats: Dict[str, Dict[str, float]],
         f'<div class="series-pane" data-series="actual" style="display:none">'
         f'{actual_pane}</div>'
         + f'<p class="note">Spread history (bp) with rolling {Z_WINDOW}d '
-          'mean ±1σ/±2σ bands. "Rolling slot" (default) = generic curve slots '
-          'SER1..SER12 (rolling front-series, rolls monthly); '
-          '"Actual contract" = the specific listed SER/FF pair for each '
-          'slot\'s current contract month. In both views the displayed '
-          'x-window is the 12 months leading up to the contract\'s maturity '
-          '(right edge clips at the last data date); the bands are still '
-          f'computed on the full {Z_WINDOW}d rolling history, so a band\'s '
-          'early portion may be cut off by the window.</p></section>'
+          'mean ±1σ/±2σ bands, always computed on the full history. '
+          '"Rolling slot" (default) = generic curve slots SER1..SER12 '
+          '(rolling front-series, rolls monthly) shown over the full ~3y '
+          'history; "Actual contract" = the specific listed SER/FF pair for '
+          'each slot\'s current contract month, shown over the 12 months '
+          'leading up to that contract\'s maturity (right edge clips at the '
+          'last data date, so a band\'s early portion may be cut off by the '
+          'window).</p></section>'
     )
 
     document = f"""<!doctype html>
