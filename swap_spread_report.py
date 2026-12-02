@@ -82,6 +82,7 @@ BBG_TICKER_ROOTS = {
     "Gilt": "BPOS",
     "BTP": "ILSS",
     "JGB": "JYSST",
+    "Canada": "CDCRCT",
 }
 
 # Tenors available per currency (defaults to TENORS for all others)
@@ -96,6 +97,7 @@ BBG_TICKER_SUFFIXES = {
     "Gilt": "BLC Curncy",
     "BTP": "BLC Curncy",
     "JGB": "BLC Curncy",
+    "Canada": "BGN Curncy",
 }
 
 # Currencies/markets to include in the report
@@ -839,6 +841,7 @@ CCY_COLORS = {
     "Gilt": "#059669",
     "BTP": "#7c3aed",
     "JGB": "#0891b2",
+    "Canada": "#e11d48",
 }
 TENOR_COLORS = {
     "2Y": "#2563eb",
