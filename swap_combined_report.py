@@ -48,10 +48,12 @@ def refresh_reports() -> None:
         # Persistent history rolls nonbusiness valuation dates back automatically.
         (['sofr_forward_curve.py', '--history'], True),
         (['sofr_butterfly_monitor.py'], True),
+        (['euribor_forward_ccp_basis.py', '--history'], False),
         (['eur_forward_basis_monitor.py'], True),
         (['estr_euribor_monitor.py'], True),
         (['estr_microstructure_monitor.py'], True),
         (['euribor_basis_html_report.py'], True),
+        (['swaption_skew_report.py', '--format', 'interactive'], True),
     ]
     for args, required in jobs:
         print(f'Refreshing {args[0]}...', flush=True)
@@ -88,6 +90,8 @@ def report_sources() -> list[tuple[str, str, Path]]:
     candidates = [
         ('sofr-forward', 'LCH/CME fwd basis',
          lambda: latest_sofr_forward(ROOT / 'sofr_forward_output')),
+        ('euribor-forward-ccp', 'Eurex/LCH Euribor fwd basis',
+         lambda: latest_sofr_forward(ROOT / 'euribor_forward_ccp_output')),
         ('sofr-butterfly', 'SOFR butterfly',
          lambda: latest_report(ROOT / 'sofr_butterfly_output', 'SOFR_Butterfly_Monitor*.html')),
         ('eur-forward-basis', 'EUR forward basis',
@@ -96,6 +100,8 @@ def report_sources() -> list[tuple[str, str, Path]]:
          lambda: latest_report(ROOT / 'estr_microstructure_output', 'ESTR_Microstructure_Monitor_????????.html')),
         ('ccp-basis', 'Euribor/SOFR/TONAR CCP basis',
          lambda: latest_report(ROOT / 'euribor_basis_output', 'Basis_Report_????????.html')),
+        ('swaptions', 'Swaption vol & skew',
+         lambda: latest_report(ROOT / 'swaption_skew_output', 'Swaption_Skew_Report_Interactive_????????.html')),
     ]
     sources = []
     for key, title, locate in candidates:

@@ -245,7 +245,19 @@ def main():
                         history_failed_dates=len(history_failures))
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     from sofr_forward_monitor import write_monitor
-    write_monitor(output / "monitor.html", forwards, rows, checks, metadata, history=history)
+    dod_history = []
+    if not args.history and not args.demo:
+        # Reuse the persistent history cache so the heatmap can show day-over-day changes.
+        cache = args.output_dir / 'history' / 'forward_rates.csv'
+        if cache.exists():
+            import pandas as pd
+            cached = pd.read_csv(cache, float_precision='round_trip')
+            cached = cached.loc[cached.date < args.asof]
+            latest = cached.date.max() if not cached.empty else None
+            if latest:
+                dod_history = cached.loc[cached.date == latest].to_dict('records')
+    write_monitor(output / "monitor.html", forwards, rows, checks, metadata,
+                  history=history, dod_history=dod_history)
     print("SYNTHETIC DEMO" if args.demo else "Market quote-implied forwards: " + args.asof)
     print("Assumption: CME = LCH {:+d} * basis (bp)".format(args.basis_sign))
     print("{:<8} {:>12} {:>12} {:>17}".format("Forward", "LCH (%)", "CME (%)", "CME-LCH (bp)"))

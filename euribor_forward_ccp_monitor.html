@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eurex/LCH Euribor fwd basis · __ASOF__</title>
+<style>
+:root{color-scheme:dark;--bg:#0b111a;--panel:#111c29;--line:#253447;--muted:#91a4b9;--text:#e8eff8;--lch:#5fd5c5;--cme:#9ca9ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px 'Segoe UI',Arial,sans-serif}main{max-width:1440px;margin:auto;padding:32px}header{display:flex;justify-content:space-between;gap:20px;align-items:center}h1{font-size:30px;letter-spacing:-1px;margin:6px 0 8px}h2{font-size:17px;margin:0 0 8px}.eyebrow{color:var(--lch);letter-spacing:2px;font-size:11px;font-weight:700}.muted,small{color:var(--muted)}p{line-height:1.6}.badge{border:1px solid var(--line);border-radius:20px;padding:8px 13px;display:inline-block}.demo{background:#382d14;color:#ffdc87;border:1px solid #70541f;padding:13px 18px;border-radius:10px;margin-top:18px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:24px 0}.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}.stat{font-size:25px;font-weight:600;margin:9px 0}.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:18px}.panel{margin-bottom:18px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}button,select{background:#1b2b3e;color:var(--text);border:1px solid #3b526b;border-radius:6px;padding:8px 12px;font:inherit;cursor:pointer}button.active{background:#224c50;border-color:var(--lch);color:var(--lch)}.buttons{display:flex;gap:7px;flex-wrap:wrap}.chart{width:100%;height:auto;display:block}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.8px;text-align:right}td,th{padding:12px 13px;border-bottom:1px solid var(--line);text-align:right}td:first-child,th:first-child{text-align:left}tbody tr:hover{background:#1a2b3c}.lch{color:var(--lch)}.cme{color:var(--cme)}.positive{color:#76dfbb}.negative{color:#ff9fa7}.legend{display:flex;gap:18px;font-size:12px;margin:12px 0}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:currentColor}details summary{cursor:pointer;font-weight:600}details p{margin-bottom:0}.foot{font-size:12px;color:var(--muted);line-height:1.8}a{color:var(--lch)}svg text{font-family:'Segoe UI',Arial,sans-serif}svg circle:hover{r:7}footer{margin-top:20px} @media(max-width:900px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}main{padding:18px}header{align-items:flex-start}}@media(max-width:480px){.stats{grid-template-columns:1fr}h1{font-size:25px}}
+.heatmap-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.heatmap-grid .panel{min-width:0}input[type=date]{background:#1b2b3e;color:#e8eff8;padding:8px;border:1px solid #3b526b;border-radius:6px}@media(max-width:1100px){.heatmap-grid{grid-template-columns:1fr}}</style>
+</head>
+<body><main>
+<header><div><div class="eyebrow">RATES / EUR EURIBOR 6M</div><h1>Eurex/LCH fwd basis</h1><div class="muted">LCH & Eurex · Euribor 6M par rates · quoted maturities from 1–30Y</div></div><div><span class="badge" id="asof"></span><p class="muted" id="source"></p></div></header>
+<div id="demo"></div>
+<section class="stats" id="stats"></section>
+<section class="panel" id="history-panel" hidden><div class="toolbar"><div><h2>Historical forward clearing basis</h2><p class="muted" id="history-coverage"></p></div><label>Forward structure <select id="history-structure"></select></label><label>From <input type="date" id="history-from"></label><label>To <input type="date" id="history-to"></label><button id="history-download">Export selected history CSV ↓</button></div><p class="muted">Constant-tenor structures measured from each observation's spot date. LCH − Eurex basis is in bp. Dates with incomplete quotes are omitted, never filled.</p><h2>LCH − Eurex forward basis (bp)</h2><div id="history-basis"></div></section>
+<div class="toolbar"><div class="buttons" aria-label="Forward tenor filter"><button class="active" data-filter="all">All forwards</button><button data-filter="1">1Y swaps</button><button data-filter="2">2Y swaps</button><button data-filter="3">3Y swaps</button><button data-filter="4">4Y swaps</button><button data-filter="5">5Y swaps</button><button data-filter="10">10Y swaps</button></div><button id="download">Export visible forwards CSV ↓</button></div>
+<section class="grid"><div class="panel"><h2>Forward par rates</h2><div class="muted">Annualized fixed rates (%) · start measured from spot</div><div class="legend"><span class="lch"><i class="dot"></i>LCH</span><span class="cme"><i class="dot"></i>Eurex</span></div><div id="rates"></div></div><div class="panel"><h2>Forward clearing basis</h2><p class="muted">LCH minus Eurex · basis points</p><div id="basis"></div></div></section>
+<section class="grid heatmap-grid"><div class="panel"><div class="toolbar"><div><h2>Forward basis heatmap · A × B</h2><span class="muted">LCH − Eurex (bp) · Rows: forward start from spot · Columns: swap tenor · Click a cell for its history</span></div><div style="min-width:200px"><div style="height:10px;border-radius:5px;background:linear-gradient(90deg,rgb(18,65,76),rgb(103,64,170))"></div><div id="heatmap-scale" class="muted" style="display:flex;justify-content:space-between;margin-top:5px;font-size:12px"></div></div></div><div class="scroll"><table><thead id="matrix-head"></thead><tbody id="matrix-body"></tbody></table></div></div><div class="panel"><h2>Forward basis z-score · 250 observations</h2><p class="muted">(Latest basis − trailing mean) / sample standard deviation. Includes the latest date; requires 250 valid observations. Blue = below mean; red = above mean. Independent of historical chart date filters.</p><div class="scroll"><table><thead id="zmatrix-head"></thead><tbody id="zmatrix-body"></tbody></table></div></div></section>
+<section class="panel"><div class="toolbar"><div><h2>Forward pricing details</h2><span class="muted">Hover over chart points for values. Rates shown to 5 decimals.</span></div><label>Sort by <select id="sort"><option value="forward">Forward</option><option value="basis">Basis, high to low</option><option value="lch">LCH rate, high to low</option></select></label></div><div class="scroll"><table><thead><tr><th>Forward</th><th>Effective</th><th>Maturity</th><th>LCH (%)</th><th>Eurex (%)</th><th>LCH − Eurex (bp)</th></tr></thead><tbody id="forward-table"></tbody></table></div></section>
+<section><div class="panel"><h2>Spot clearing basis</h2><p class="muted">EULCEX quoted maturities · raw LCH−Eurex basis (bp)</p><div class="legend"><span class="lch"><i class="dot"></i>Quoted basis</span></div><div id="spot-basis"></div></div></section>
+<section class="panel"><h2>Quoted spot basis vs forward-implied (0Y start)</h2><p class="muted">The 0Y-start forward par rate difference is the curve-implied equivalent of the quoted EULCEX spot basis at the same tenor. Small gaps reflect curve interpolation and the par-swap repricing of the shifted venue curve.</p><div class="scroll"><table><thead><tr><th>Tenor</th><th>Quoted EULCEX (bp)</th><th>Implied 0Y forward (bp)</th><th>Gap (bp)</th></tr></thead><tbody id="spot-compare"></tbody></table></div></section>
+<section class="panel"><details><summary>Inspect input quotes</summary><div class="scroll"><table><thead><tr><th>Maturity</th><th>ESTR OIS (%)</th><th>LCH (%)</th><th>Raw basis (bp)</th><th>Eurex (%)</th><th>ESTR ticker</th><th>LCH ticker</th><th>Basis ticker</th><th>Source</th></tr></thead><tbody id="inputs"></tbody></table></div></details></section>
+<section class="panel"><details><summary>Conventions, source & calibration</summary><div id="conventions" class="foot"></div></details></section>
+<footer class="foot">Snapshot report. Refreshing this page does not download market data; rerun euribor_forward_ccp_basis.py to generate a new snapshot.<br>Forward clearing basis is model-implied from separate venue projection curves over a shared ESTR discount curve. Short-end curve shape is assumed before the first 1Y pillar. EULCEX is quoted as LCH − Eurex, so Eurex = LCH − basis.</footer>
+</main>
+<script>__PLOTLY_JS__</script>
+<script id="snapshot" type="application/json">__SNAPSHOT_JSON__</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('snapshot').textContent),m=data.metadata;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(v,n=5)=>Number(v).toFixed(n), signed=v=>(v>=0?'+':'')+fmt(v,3);
+const $=id=>document.getElementById(id);let filter='all',visible=[];
+$('asof').textContent='As of '+m.asof;$('source').textContent='Source: '+m.source;
+if(m.synthetic)$('demo').innerHTML='<div class="demo"><strong>SYNTHETIC DEMO</strong> · Illustrative quotes only. These are not market rates.</div>';
+const maxError=Math.max(...data.calibration.map(x=>Math.abs(x.error_bps)));
+const stats=[['Forward instruments',data.forwards.length,'11 forward starts × 6 swap tenors'],['Curve pillars',data.quotes.length+' per curve','Quoted maturities, 1Y–30Y'],['Largest forward basis',signed(data.forwards.reduce((a,b)=>Math.abs(a.lch_minus_eurex_bps)>Math.abs(b.lch_minus_eurex_bps)?a:b).lch_minus_eurex_bps)+' bp','LCH minus Eurex'],['Max calibration error',maxError.toExponential(1)+' bp','All '+data.calibration.length+' input rates repriced']];
+$('stats').innerHTML=stats.map(([label,value,note])=>`<div class="card"><div class="muted">${esc(label)}</div><div class="stat">${esc(value)}</div><small>${esc(note)}</small></div>`).join('');
+function chart(target,rows,series,unit,bars=false){
+ if(!rows.length){$(target).textContent='No observations in this date range.';return;}
+ const W=760,H=300,L=68,R=22,T=22,B=53,w=W-L-R,h=H-T-B;
+ const vals=rows.flatMap(r=>series.map(s=>r[s.key]));let lo=Math.min(...vals),hi=Math.max(...vals);
+ if(bars){lo=Math.min(0,lo);hi=Math.max(0,hi)}const pad=Math.max((hi-lo)*.17,.002);lo-=pad;hi+=pad;
+ const numericX=rows.every(r=>Number.isFinite(r.tenor_years));const first=rows[0].tenor_years,last=rows[rows.length-1].tenor_years;
+ const x=i=>L+(rows.length===1?w/2:(numericX?(rows[i].tenor_years-first)/(last-first):i/(rows.length-1))*w),y=v=>T+(hi-v)/(hi-lo)*h;
+ let svg=`<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(target+' chart in '+unit)}">`;
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,yy=y(v);svg+=`<line x1="${L}" y1="${yy}" x2="${W-R}" y2="${yy}" stroke="#253447"/><text x="${L-10}" y="${yy+4}" text-anchor="end" fill="#91a4b9" font-size="12">${fmt(v,3)}</text>`}
+ if(bars)svg+=`<line x1="${L}" x2="${W-R}" y1="${y(0)}" y2="${y(0)}" stroke="#91a4b9"/>`;
+ rows.forEach((r,i)=>{if(rows.length<15||i%Math.ceil(rows.length/5)===0||i===rows.length-1)svg+=`<text x="${x(i)}" y="${H-20}" text-anchor="middle" fill="#91a4b9" font-size="12">${esc(r.label)}</text>`});
+ for(const s of series){if(!bars)svg+=`<polyline fill="none" stroke="${s.color}" stroke-width="2.5" points="${rows.map((r,i)=>x(i)+','+y(r[s.key])).join(' ')}"/>`;
+ rows.forEach((r,i)=>{const v=r[s.key],title=esc(`${r.label} · ${s.label}: ${fmt(v,5)} ${unit}`);
+ if(bars){const bw=Math.min(38,w/rows.length*.5);svg+=`<rect x="${x(i)-bw/2}" y="${Math.min(y(0),y(v))}" width="${bw}" height="${Math.max(1,Math.abs(y(v)-y(0)))}" rx="3" fill="${v>=0?'#5fd5c5':'#ff9fa7'}"><title>${title}</title></rect>`}
+ else svg+=`<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${s.color}"><title>${title}</title></circle>`;});}
+ $(target).innerHTML=svg+'</svg>';
+}
+let selectedHistory=[];
+window.showStructure=function(){};
+if(data.history&&data.history.length){
+ $('history-panel').hidden=false;
+ const days=data.history.map(r=>r.date).sort();
+ $('history-from').value=days[0];$('history-to').value=days[days.length-1];
+ $('history-structure').innerHTML=data.forwards.map(r=>`<option>${esc(r.forward)}</option>`).join('');
+ function renderHistory(){
+  selectedHistory=data.history.filter(r=>r.forward===$('history-structure').value&&r.date>=$('history-from').value&&r.date<=$('history-to').value).sort((a,b)=>a.date.localeCompare(b.date));
+  const rows=selectedHistory.map(r=>({...r,label:r.date,tenor_years:Date.parse(r.date)}));
+  function historyPlot(id,series,unit){
+   const traces=series.map(s=>({x:rows.map(r=>r.date),y:rows.map(r=>r[s.key]),name:s.label,type:'scatter',mode:'lines',line:{color:s.color,width:2},hovertemplate:'%{x|%Y-%m-%d}<br>'+s.label+': %{y:.5f} '+unit+'<extra></extra>'}));
+   Plotly.react(id,traces,{template:'plotly_dark',paper_bgcolor:'#111c29',plot_bgcolor:'#111c29',height:360,margin:{l:65,r:25,t:25,b:55},hovermode:'x unified',dragmode:'zoom',legend:{orientation:'h'},xaxis:{type:'date',rangeslider:{visible:true,thickness:.12},rangeselector:{buttons:[{count:3,label:'3m',step:'month',stepmode:'backward'},{count:1,label:'1y',step:'year',stepmode:'backward'},{step:'all',label:'All'}]}},yaxis:{title:{text:unit},fixedrange:false},annotations:rows.length?[]:[{text:'No observations in this date range',showarrow:false,xref:'paper',yref:'paper',x:.5,y:.5}]},{responsive:true,scrollZoom:true,displaylogo:false});
+  }
+  historyPlot('history-basis',[{key:'lch_minus_eurex_bps',label:'LCH − Eurex',color:'#5fd5c5'}],'bp');
+  $('history-coverage').textContent=`${selectedHistory.length} observations · Available ${days[0]} to ${days[days.length-1]} · ${m.history_failed_dates||0} incomplete/failed dates (see failed_dates.csv)`;
+ }
+ window.showStructure=function(key){
+  if(!data.history||!data.history.length)return;
+  $('history-structure').value=key;
+  renderHistory();
+  $('history-panel').scrollIntoView({behavior:'smooth',block:'start'});
+ };
+ ['history-structure','history-from','history-to'].forEach(id=>$(id).onchange=renderHistory);
+ $('history-download').onclick=()=>{
+  const keys=['date','forward','effective_date','maturity_date','lch_rate_pct','eurex_rate_pct','lch_minus_eurex_bps'];
+  const csv=[keys.join(','),...selectedHistory.map(r=>keys.map(k=>r[k]).join(','))].join('\r\n');
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const a=document.createElement('a');a.href=url;a.download='euribor_ccp_history_'+$('history-structure').value+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ };renderHistory();
+}
+const rateSeries=[{key:'lch_rate_pct',label:'LCH',color:'#5fd5c5'},{key:'eurex_rate_pct',label:'Eurex',color:'#9ca9ff'}];
+function render(){
+ renderMatrix();
+ visible=data.forwards.filter(r=>filter==='all'||r.forward.endsWith('y'+filter+'y'));
+ // Plot each swap-tenor family separately.
+ for(const [target,series,bars,unit] of [['rates',rateSeries,false,'%'],['basis',[{key:'lch_minus_eurex_bps',label:'LCH − Eurex',color:'#5fd5c5'}],true,'bp']]){
+  $(target).innerHTML='';for(const tenor of [1,2,3,4,5,10]){const rows=visible.filter(r=>r.forward.endsWith('y'+tenor+'y')).map(r=>({...r,label:r.forward}));if(!rows.length)continue;const id=target+'-'+tenor;$(target).insertAdjacentHTML('beforeend',`<div class="muted">${tenor}Y swap tenor</div><div id="${id}"></div>`);chart(id,rows,series,unit,bars);}
+ }
+ const ordered=[...visible];if($('sort').value==='basis')ordered.sort((a,b)=>b.lch_minus_eurex_bps-a.lch_minus_eurex_bps);if($('sort').value==='lch')ordered.sort((a,b)=>b.lch_rate_pct-a.lch_rate_pct);
+ $('forward-table').innerHTML=ordered.map(r=>`<tr><td><strong>${esc(r.forward)}</strong></td><td>${esc(r.effective_date)}</td><td>${esc(r.maturity_date)}</td><td class="lch">${fmt(r.lch_rate_pct)}</td><td class="cme">${fmt(r.eurex_rate_pct)}</td><td class="${r.lch_minus_eurex_bps>=0?'positive':'negative'}">${signed(r.lch_minus_eurex_bps)}</td></tr>`).join('');
+}
+function renderMatrix(){
+ const tenors=[1,2,3,4,5,10].filter(t=>filter==='all'||String(t)===filter);
+ const hasHist=data.history&&data.history.length,click=hasHist?';cursor:pointer':'';
+ const values=data.forwards.map(r=>r.lch_minus_eurex_bps),lo=Math.min(...values),hi=Math.max(...values);
+ $('heatmap-scale').innerHTML='<span>'+signed(lo)+' bp</span><span>'+signed(hi)+' bp</span>';
+ $('zmatrix-head').innerHTML='<tr><th>Start / tenor</th>'+tenors.map(t=>'<th>'+t+'Y</th>').join('')+'</tr>';
+ $('zmatrix-body').innerHTML=Array.from({length:11},(_,i)=>i).map(start=>'<tr><td><strong>'+start+'Y</strong></td>'+tenors.map(t=>{
+ const key=start+'y'+t+'y',v=(data.basis_zscores||{})[key];
+ if(!v||v.z===null)return '<td style="'+click.slice(1)+'" onclick="showStructure(\''+key+'\')" title="Requires 250 observations and nonzero volatility">—</td>';
+ const strength=Math.min(Math.abs(v.z)/3,1),rgb=(v.z<0?[35,105,180]:[180,65,65]).map((c,i)=>Math.round([25,37,52][i]*(1-strength)+c*strength)).join(',');
+ return '<td style="background:rgb('+rgb+');color:white;font-size:16px;font-weight:600'+click+'" onclick="showStructure(\''+key+'\')" title="'+esc(key+' · '+v.count+' observations · '+v.start+' to '+v.end+' · mean '+fmt(v.mean,3)+' bp · sample std '+fmt(v.std,3)+' bp')+'">'+signed(v.z)+'</td>';
+ }).join('')+'</tr>').join('');
+ $('matrix-head').innerHTML='<tr><th>Start / tenor</th>'+tenors.map(t=>'<th>'+t+'Y</th>').join('')+'</tr>';
+ $('matrix-body').innerHTML=Array.from({length:11},(_,i)=>i).map(start=>'<tr><td><strong>'+start+'Y</strong></td>'+tenors.map(t=>{
+  const r=data.forwards.find(r=>r.forward===start+'y'+t+'y');if(!r)return '<td>—</td>';
+  const v=r.lch_minus_eurex_bps,weight=hi===lo?.5:(v-lo)/(hi-lo),rgb=[18+85*weight,65-weight,76+94*weight].map(Math.round).join(',');
+  const dod=(data.basis_dod||{})[r.forward],dodText=dod?' ('+(dod.dod_bps>=0?'+':'')+fmt(dod.dod_bps,2)+' bp DoD vs '+dod.prev_date+')':'';
+  const dodLine=dod?'<br><span style="font-size:11px;font-weight:400;opacity:.85">('+(dod.dod_bps>=0?'+':'')+fmt(dod.dod_bps,2)+')</span>':'';
+  return '<td style="background:rgb('+rgb+');color:#fff;font-size:16px;font-weight:600'+click+'" onclick="showStructure(\''+r.forward+'\')" title="'+esc(r.forward+' · LCH minus Eurex: '+signed(v)+' bp'+dodText+' · '+r.effective_date+' to '+r.maturity_date)+'">'+signed(v)+dodLine+'</td>';
+ }).join('')+'</tr>').join('');
+}
+document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));render()});$('sort').onchange=render;
+const inputs=data.quotes.map(r=>({...r,label:r.tenor_years+'Y',eurex_rate_pct:r.lch_rate_pct+m.basis_sign*r.basis_bps/100}));
+chart('spot-basis',inputs,[{key:'basis_bps',label:'EULCEX quoted basis',color:'#5fd5c5'}],'bp');
+$('inputs').innerHTML=inputs.map(r=>`<tr><td>${esc(r.label)}</td><td>${fmt(r.estr_rate_pct)}</td><td class="lch">${fmt(r.lch_rate_pct)}</td><td>${signed(r.basis_bps)}</td><td class="cme">${fmt(r.eurex_rate_pct)}</td><td>${esc(r.estr_ticker||'User / demo input')}</td><td>${esc(r.lch_ticker||'User / demo input')}</td><td>${esc(r.basis_ticker||'User / demo input')}</td><td>${esc(r.status||'Synthetic / file')}</td></tr>`).join('');
+$('spot-compare').innerHTML=inputs.map(r=>{const f=data.forwards.find(x=>x.forward==='0y'+r.tenor_years+'y');
+ if(!f)return `<tr><td>${esc(r.label)}</td><td>${signed(r.basis_bps)}</td><td>—</td><td>—</td></tr>`;
+ const gap=f.lch_minus_eurex_bps-r.basis_bps;
+ return `<tr><td>${esc(r.label)}</td><td>${signed(r.basis_bps)}</td><td>${signed(f.lch_minus_eurex_bps)}</td><td class="${Math.abs(gap)>0.5?'negative':''}">${signed(gap)}</td></tr>`;}).join('');
+$('conventions').innerHTML=`<p>Retrieved: ${esc(m.retrieved_at||'Not recorded')}<br>Missing quote policy: ${esc(m.missing_quote_policy||'Reject missing quotes')}<br>Source: ${esc(m.source)} · Valuation date: ${esc(m.asof)} · ${m.synthetic?'Synthetic data':'Market quote snapshot'}<br>Eurex = LCH ${m.basis_sign===1?'+':'−'} raw basis (EULCEX = LCH − Eurex by convention); reported basis = LCH − Eurex.<br>${esc(m.fixed_leg)} fixed leg · ${esc(m.floating_index)} floating leg · Discounting: ${esc(m.discount_curve)} · Spot T+${m.settlement_days} · ${esc(m.business_day)} · ${esc(m.calendar)} calendar.<br>${esc(m.interpolation)} · ${esc(m.model)} · QuantLib ${esc(m.quantlib_version)}.<br>Calibration: ${data.calibration.length} quotes; maximum absolute error ${maxError.toExponential(4)} bp.</p>`;
+$('download').onclick=()=>{const keys=['forward','effective_date','maturity_date','lch_rate_pct','eurex_rate_pct','lch_minus_eurex_bps'];const text=[keys.join(','),...visible.map(r=>keys.map(k=>r[k]).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='euribor_ccp_forwards_'+m.asof+(m.synthetic?'_demo':'')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+render();
+</script></body></html>

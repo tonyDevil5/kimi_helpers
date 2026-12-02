@@ -6,6 +6,21 @@ from pathlib import Path
 import numpy as np
 from plotly.offline import get_plotlyjs
 
+BASIS_KEY = 'cme_minus_lch_bps'
+
+
+def basis_dod(forwards, history, asof):
+    """Day-over-day change per structure: latest basis minus previous available date's."""
+    result = {}
+    for row in forwards:
+        prior = [h for h in history if h['forward'] == row['forward'] and h['date'] < asof
+                 and np.isfinite(float(h[BASIS_KEY]))]
+        if prior:
+            latest = max(prior, key=lambda h: h['date'])
+            result[row['forward']] = dict(dod_bps=float(row[BASIS_KEY]) - float(latest[BASIS_KEY]),
+                                          prev_date=latest['date'])
+    return result
+
 
 def basis_zscores(forwards, history, asof, window=250):
     """Latest basis vs trailing valid observations, including the snapshot date."""
@@ -25,11 +40,14 @@ def basis_zscores(forwards, history, asof, window=250):
     return result
 
 
-def write_monitor(path, forwards, quotes, calibration, metadata, history=None):
+def write_monitor(path, forwards, quotes, calibration, metadata, history=None, dod_history=None):
     """Embed a complete snapshot; no server, CDN or additional packages required."""
+    history = history or []
+    dod_source = history if history else (dod_history or [])
     payload = json.dumps(dict(forwards=forwards, quotes=quotes,
-                              calibration=calibration, metadata=metadata, history=history or [],
-                              basis_zscores=basis_zscores(forwards, history or [], metadata['asof'])),
+                              calibration=calibration, metadata=metadata, history=history,
+                              basis_zscores=basis_zscores(forwards, history, metadata['asof']),
+                              basis_dod=basis_dod(forwards, dod_source, metadata['asof'])),
                          allow_nan=False).replace("<", "\\u003c")
     template = Path(__file__).with_name("sofr_forward_monitor.html").read_text(encoding="utf-8")
     document = template.replace("__SNAPSHOT_JSON__", payload).replace(

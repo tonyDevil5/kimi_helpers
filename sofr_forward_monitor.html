@@ -15,7 +15,7 @@
 <section class="panel" id="history-panel" hidden><div class="toolbar"><div><h2>Historical forward clearing basis</h2><p class="muted" id="history-coverage"></p></div><label>Forward structure <select id="history-structure"></select></label><label>From <input type="date" id="history-from"></label><label>To <input type="date" id="history-to"></label><button id="history-download">Export selected history CSV ↓</button></div><p class="muted">Constant-tenor structures measured from each observation's spot date. CME − LCH basis is in bp. Dates with incomplete quotes are omitted, never filled.</p><h2>CME − LCH forward basis (bp)</h2><div id="history-basis"></div></section>
 <div class="toolbar"><div class="buttons" aria-label="Forward tenor filter"><button class="active" data-filter="all">All forwards</button><button data-filter="1">1Y swaps</button><button data-filter="2">2Y swaps</button><button data-filter="3">3Y swaps</button><button data-filter="4">4Y swaps</button><button data-filter="5">5Y swaps</button><button data-filter="10">10Y swaps</button></div><button id="download">Export visible forwards CSV ↓</button></div>
 <section class="grid"><div class="panel"><h2>Forward par rates</h2><div class="muted">Annualized fixed rates (%) · start measured from spot</div><div class="legend"><span class="lch"><i class="dot"></i>LCH</span><span class="cme"><i class="dot"></i>CME</span></div><div id="rates"></div></div><div class="panel"><h2>Forward clearing basis</h2><p class="muted">CME minus LCH · basis points</p><div id="basis"></div></div></section>
-<section class="grid heatmap-grid"><div class="panel"><div class="toolbar"><div><h2>Forward basis heatmap · A × B</h2><span class="muted">CME − LCH (bp) · Rows: forward start from spot · Columns: swap tenor</span></div><div style="min-width:200px"><div style="height:10px;border-radius:5px;background:linear-gradient(90deg,rgb(18,65,76),rgb(103,64,170))"></div><div id="heatmap-scale" class="muted" style="display:flex;justify-content:space-between;margin-top:5px;font-size:12px"></div></div></div><div class="scroll"><table><thead id="matrix-head"></thead><tbody id="matrix-body"></tbody></table></div></div><div class="panel"><h2>Forward basis z-score · 250 observations</h2><p class="muted">(Latest basis − trailing mean) / sample standard deviation. Includes the latest date; requires 250 valid observations. Blue = below mean; red = above mean. Independent of historical chart date filters.</p><div class="scroll"><table><thead id="zmatrix-head"></thead><tbody id="zmatrix-body"></tbody></table></div></div></section>
+<section class="grid heatmap-grid"><div class="panel"><div class="toolbar"><div><h2>Forward basis heatmap · A × B</h2><span class="muted">CME − LCH (bp) · Rows: forward start from spot · Columns: swap tenor · Click a cell for its history</span></div><div style="min-width:200px"><div style="height:10px;border-radius:5px;background:linear-gradient(90deg,rgb(18,65,76),rgb(103,64,170))"></div><div id="heatmap-scale" class="muted" style="display:flex;justify-content:space-between;margin-top:5px;font-size:12px"></div></div></div><div class="scroll"><table><thead id="matrix-head"></thead><tbody id="matrix-body"></tbody></table></div></div><div class="panel"><h2>Forward basis z-score · 250 observations</h2><p class="muted">(Latest basis − trailing mean) / sample standard deviation. Includes the latest date; requires 250 valid observations. Blue = below mean; red = above mean. Independent of historical chart date filters.</p><div class="scroll"><table><thead id="zmatrix-head"></thead><tbody id="zmatrix-body"></tbody></table></div></div></section>
 <section class="panel"><div class="toolbar"><div><h2>Forward pricing details</h2><span class="muted">Hover over chart points for values. Rates shown to 5 decimals.</span></div><label>Sort by <select id="sort"><option value="forward">Forward</option><option value="basis">Basis, high to low</option><option value="lch">LCH rate, high to low</option></select></label></div><div class="scroll"><table><thead><tr><th>Forward</th><th>Effective</th><th>Maturity</th><th>LCH (%)</th><th>CME (%)</th><th>CME − LCH (bp)</th></tr></thead><tbody id="forward-table"></tbody></table></div></section>
 <section><div class="panel"><h2>Spot clearing basis</h2><p class="muted">USLCSS quoted maturities · raw CME–LCH basis (bp)</p><div class="legend"><span class="lch"><i class="dot"></i>Quoted basis</span></div><div id="spot-basis"></div></div></section><section class="panel"><details><summary>Inspect input quotes</summary><div class="scroll"><table><thead><tr><th>Maturity</th><th>LCH (%)</th><th>Raw basis (bp)</th><th>CME (%)</th><th>LCH ticker</th><th>Basis ticker</th><th>LCH / basis source</th></tr></thead><tbody id="inputs"></tbody></table></div></details></section>
 <section class="panel"><details><summary>Conventions, source & calibration</summary><div id="conventions" class="foot"></div></details></section>
@@ -53,6 +53,7 @@ function chart(target,rows,series,unit,bars=false){
  $(target).innerHTML=svg+'</svg>';
 }
 let selectedHistory=[];
+window.showStructure=function(){};
 if(data.history&&data.history.length){
  $('history-panel').hidden=false;
  const days=data.history.map(r=>r.date).sort();
@@ -68,6 +69,12 @@ if(data.history&&data.history.length){
   historyPlot('history-basis',[{key:'cme_minus_lch_bps',label:'CME − LCH',color:'#5fd5c5'}],'bp');
   $('history-coverage').textContent=`${selectedHistory.length} observations · Available ${days[0]} to ${days[days.length-1]} · ${m.history_failed_dates||0} incomplete/failed dates (see failed_dates.csv)`;
  }
+ window.showStructure=function(key){
+  if(!data.history||!data.history.length)return;
+  $('history-structure').value=key;
+  renderHistory();
+  $('history-panel').scrollIntoView({behavior:'smooth',block:'start'});
+ };
  ['history-structure','history-from','history-to'].forEach(id=>$(id).onchange=renderHistory);
  $('history-download').onclick=()=>{
   const keys=['date','forward','effective_date','maturity_date','lch_rate_pct','cme_rate_pct','cme_minus_lch_bps'];
@@ -89,20 +96,23 @@ function render(){
 }
 function renderMatrix(){
  const tenors=[1,2,3,4,5,10].filter(t=>filter==='all'||String(t)===filter);
+ const hasHist=data.history&&data.history.length,click=hasHist?';cursor:pointer':'';
  const values=data.forwards.map(r=>r.cme_minus_lch_bps),lo=Math.min(...values),hi=Math.max(...values);
  $('heatmap-scale').innerHTML='<span>'+signed(lo)+' bp</span><span>'+signed(hi)+' bp</span>';
  $('zmatrix-head').innerHTML='<tr><th>Start / tenor</th>'+tenors.map(t=>'<th>'+t+'Y</th>').join('')+'</tr>';
  $('zmatrix-body').innerHTML=Array.from({length:11},(_,i)=>i).map(start=>'<tr><td><strong>'+start+'Y</strong></td>'+tenors.map(t=>{
  const key=start+'y'+t+'y',v=(data.basis_zscores||{})[key];
- if(!v||v.z===null)return '<td title="Requires 250 observations and nonzero volatility">—</td>';
+ if(!v||v.z===null)return '<td style="'+click.slice(1)+'" onclick="showStructure(\''+key+'\')" title="Requires 250 observations and nonzero volatility">—</td>';
  const strength=Math.min(Math.abs(v.z)/3,1),rgb=(v.z<0?[35,105,180]:[180,65,65]).map((c,i)=>Math.round([25,37,52][i]*(1-strength)+c*strength)).join(',');
- return '<td style="background:rgb('+rgb+');color:white;font-size:16px;font-weight:600" title="'+esc(key+' · '+v.count+' observations · '+v.start+' to '+v.end+' · mean '+fmt(v.mean,3)+' bp · sample std '+fmt(v.std,3)+' bp')+'">'+signed(v.z)+'</td>';
+ return '<td style="background:rgb('+rgb+');color:white;font-size:16px;font-weight:600'+click+'" onclick="showStructure(\''+key+'\')" title="'+esc(key+' · '+v.count+' observations · '+v.start+' to '+v.end+' · mean '+fmt(v.mean,3)+' bp · sample std '+fmt(v.std,3)+' bp')+'">'+signed(v.z)+'</td>';
  }).join('')+'</tr>').join('');
  $('matrix-head').innerHTML='<tr><th>Start / tenor</th>'+tenors.map(t=>'<th>'+t+'Y</th>').join('')+'</tr>';
  $('matrix-body').innerHTML=Array.from({length:11},(_,i)=>i).map(start=>'<tr><td><strong>'+start+'Y</strong></td>'+tenors.map(t=>{
   const r=data.forwards.find(r=>r.forward===start+'y'+t+'y');if(!r)return '<td>—</td>';
   const v=r.cme_minus_lch_bps,weight=hi===lo?.5:(v-lo)/(hi-lo),rgb=[18+85*weight,65-weight,76+94*weight].map(Math.round).join(',');
-  return '<td style="background:rgb('+rgb+');color:#fff;font-size:16px;font-weight:600" title="'+esc(r.forward+' · CME minus LCH: '+signed(v)+' bp · '+r.effective_date+' to '+r.maturity_date)+'">'+signed(v)+'</td>';
+  const dod=(data.basis_dod||{})[r.forward],dodText=dod?' ('+(dod.dod_bps>=0?'+':'')+fmt(dod.dod_bps,2)+' bp DoD vs '+dod.prev_date+')':'';
+  const dodLine=dod?'<br><span style="font-size:11px;font-weight:400;opacity:.85">('+(dod.dod_bps>=0?'+':'')+fmt(dod.dod_bps,2)+')</span>':'';
+  return '<td style="background:rgb('+rgb+');color:#fff;font-size:16px;font-weight:600'+click+'" onclick="showStructure(\''+r.forward+'\')" title="'+esc(r.forward+' · CME minus LCH: '+signed(v)+' bp'+dodText+' · '+r.effective_date+' to '+r.maturity_date)+'">'+signed(v)+dodLine+'</td>';
  }).join('')+'</tr>').join('');
 }
 document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));render()});$('sort').onchange=render;
