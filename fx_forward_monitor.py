@@ -627,8 +627,118 @@ def _structure_table_html(structs: "Dict[str, pd.Series]",
 
 
 # ---------------------------------------------------------------------------
-# HTML shell
+# Custom fly combo (fully client-side: a x FlyA + b x FlyB, modeled on
+# mbs_rv_interactive.py's _custom_fly_combo_body, adapted to FX flies in pips)
 # ---------------------------------------------------------------------------
+def _custom_fly_combo_body(fly_structs: "Dict[str, pd.Series]") -> str:
+    """Embed the fly series as JSON and render an interactive a×FlyA + b×FlyB tool."""
+    import json as _json
+    labels = list(fly_structs)
+    dates = _xs(fly_structs[labels[0]].dropna().index)
+    series = {}
+    for name, s in fly_structs.items():
+        s = s.dropna()
+        series[name] = [None if pd.isna(v) else round(float(v), 4) for v in s]
+    payload = _json.dumps({"dates": dates, "series": series}, separators=(",", ":"))
+
+    def _options(selected: str) -> str:
+        return "".join(
+            f'<option value="{html.escape(lb)}"'
+            + (" selected" if lb == selected else "")
+            + f">{html.escape(lb)}</option>"
+            for lb in labels
+        )
+
+    return f"""
+<p class="view-subtitle">Combo = a &times; FlyA + b &times; FlyB, computed in the browser from the
+forward-points fly series (2 &times; belly &minus; wings, pips). Default shows the
+3M6M9M fly minus the 6M9M12M fly (front vs back curve spread).</p>
+<script type="application/json" id="flycombo-data">{payload}</script>
+<div class="flycombo-controls">
+<label>Fly A <select id="flycombo-selA">{_options("3M6M9M")}</select></label>
+<label>a <input id="flycombo-multA" type="number" step="0.1" value="1"></label>
+<label>Fly B <select id="flycombo-selB">{_options("6M9M12M")}</select></label>
+<label>b <input id="flycombo-multB" type="number" step="0.1" value="-1"></label>
+<span class="flycombo-tabs">
+<button type="button" id="flycombo-tabCombo" class="flycombo-tab active">Combo</button>
+<button type="button" id="flycombo-tabLegs" class="flycombo-tab">Fly A &amp; Fly B</button>
+</span>
+</div>
+<div id="flycombo-chart" class="chart"></div>
+<div id="flycombo-legs" class="chart" style="display:none"></div>
+<div id="flycombo-stats" class="flycombo-stats"></div>
+<script>
+(function(){{
+const DATA=JSON.parse(document.getElementById('flycombo-data').textContent);
+const dates=DATA.dates,S=DATA.series,n=dates.length;
+const selA=document.getElementById('flycombo-selA'),selB=document.getElementById('flycombo-selB');
+const mA=document.getElementById('flycombo-multA'),mB=document.getElementById('flycombo-multB');
+const chartEl=document.getElementById('flycombo-chart'),legsEl=document.getElementById('flycombo-legs');
+const statsEl=document.getElementById('flycombo-stats');
+const tabC=document.getElementById('flycombo-tabCombo'),tabL=document.getElementById('flycombo-tabLegs');
+function mult(el){{const v=parseFloat(el.value);return Number.isFinite(v)?v:1;}}
+function comboSeries(){{
+const a=mult(mA),b=mult(mB),fa=S[selA.value],fb=S[selB.value];
+const x=[],y=[];
+for(let i=0;i<n;i++){{const va=fa[i],vb=fb[i];if(va==null||vb==null)continue;x.push(dates[i]);y.push(a*va+b*vb);}}
+return {{x:x,y:y,a:a,b:b}};
+}}
+function fmt(v,d){{return (v>=0?'+':'')+v.toFixed(d===undefined?1:d);}}
+function stats(vals){{
+const m=vals.length,latest=vals[m-1];
+function chg(k){{return m>k?latest-vals[m-1-k]:null;}}
+function zscore(arr){{const n=arr.length;if(n<2)return null;const mu=arr.reduce((s,v)=>s+v,0)/n;
+const sd=Math.sqrt(arr.reduce((s,v)=>s+(v-mu)*(v-mu),0)/(n-1));return sd>0?(arr[n-1]-mu)/sd:null;}}
+const z=zscore(vals.slice(Math.max(0,m-250)));
+const zAll=zscore(vals);
+let t='Latest: <b>'+latest.toFixed(1)+'</b> (pips)';
+for(const k of [1,5,20]){{const c=chg(k);if(c!=null)t+=' &nbsp;|&nbsp; '+k+'d: '+fmt(c);}}
+if(z!=null)t+=' &nbsp;|&nbsp; 250d z: '+fmt(z,2);
+if(zAll!=null)t+=' &nbsp;|&nbsp; full-sample z: '+fmt(zAll,2);
+t+=' &nbsp;|&nbsp; N = '+m.toLocaleString()+' obs';
+return t;
+}}
+function comboLabel(c){{return c.a.toFixed(2)+' x '+selA.value+' + '+c.b.toFixed(2)+' x '+selB.value;}}
+function update(){{
+const c=comboSeries();
+if(c.x.length===0){{statsEl.textContent='No overlapping observations for this pair.';return;}}
+const latest=c.y[c.y.length-1];
+Plotly.react(chartEl,[{{
+x:c.x,y:c.y,mode:'lines',name:comboLabel(c)+': '+latest.toFixed(1),
+line:{{color:'#174a6e',width:1.5}}
+}}],{{
+template:'plotly_white',height:560,margin:{{l:60,r:40,t:60,b:50}},
+title:{{text:'Custom Fly Combo: '+comboLabel(c)+' (pips)',x:0.02,xanchor:'left',font:{{size:15}}}},
+yaxis:{{title:'Combo (pips)',zeroline:true,zerolinecolor:'#64748b',zerolinewidth:1}},
+showlegend:true,legend:{{font:{{size:11}}}}
+}},{{responsive:true,displaylogo:false}});
+statsEl.innerHTML=stats(c.y);
+if(legsEl.style.display!=='none')updateLegs(c);
+}}
+function updateLegs(c){{
+const fa=S[selA.value],fb=S[selB.value];
+function leg(f){{const x=[],y=[];for(let i=0;i<n;i++){{if(f[i]!=null){{x.push(dates[i]);y.push(f[i]);}}}}return {{x:x,y:y}};}}
+const la=leg(fa),lb=leg(fb);
+Plotly.react(legsEl,[
+{{x:la.x,y:la.y,mode:'lines',name:c.a.toFixed(2)+' x '+selA.value+': '+(c.a*la.y[la.y.length-1]).toFixed(1),line:{{color:'#2563eb',width:1.4}}}},
+{{x:lb.x,y:lb.y,mode:'lines',name:c.b.toFixed(2)+' x '+selB.value+': '+(c.b*lb.y[lb.y.length-1]).toFixed(1),line:{{color:'#dc2626',width:1.4}}}}
+],{{
+template:'plotly_white',height:560,margin:{{l:60,r:40,t:60,b:50}},
+title:{{text:'Combo legs (multiplied): a x FlyA and b x FlyB (pips)',x:0.02,xanchor:'left',font:{{size:15}}}},
+yaxis:{{title:'pips',zeroline:true,zerolinecolor:'#64748b',zerolinewidth:1}},
+showlegend:true,legend:{{font:{{size:11}}}}
+}},{{responsive:true,displaylogo:false}});
+}}
+tabC.addEventListener('click',()=>{{chartEl.style.display='';legsEl.style.display='none';tabC.classList.add('active');tabL.classList.remove('active');update();}});
+tabL.addEventListener('click',()=>{{chartEl.style.display='none';legsEl.style.display='';tabL.classList.add('active');tabC.classList.remove('active');update();}});
+[selA,selB,mA,mB].forEach(el=>{{el.addEventListener('change',update);el.addEventListener('input',update);}});
+update();
+}})();
+</script>
+"""
+
+
+
 _CSS = """
 :root{--ink:#17202a;--muted:#64748b;--line:#d9e2ec;--panel:#fff;--bg:#eef2f6;--accent:#174a6e}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Arial,sans-serif}
@@ -653,6 +763,14 @@ box-shadow:0 3px 12px rgba(15,23,42,.06);padding:16px 18px;margin-bottom:20px}
 .sortable-table th.sort-desc::after{content:" ▼";font-size:9px}
 .data-table td{border:1px solid #e2e8f0;padding:4px 8px;text-align:center;white-space:nowrap}
 .note{font-size:12px;color:var(--muted);font-style:italic}
+.view-subtitle{font-size:12px;color:var(--muted);margin:2px 0 10px}
+.flycombo-controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:2px 0 10px;font-size:13px}
+.flycombo-controls select,.flycombo-controls input{padding:5px 8px;border:1px solid #b6c5cf;border-radius:6px;font-size:13px}
+.flycombo-controls input{width:70px}
+.flycombo-tabs{display:inline-flex;gap:6px}
+.flycombo-tab{border:1px solid #b6c5cf;background:#fff;padding:5px 10px;border-radius:6px;cursor:pointer;font-size:12px}
+.flycombo-tab.active{background:#40466e;color:#fff;border-color:#40466e}
+.flycombo-stats{font-size:12px;color:var(--muted);margin:6px 0 0}
 .dropdown-bar{margin:2px 0 14px;font-size:13px}
 .dropdown-bar select{padding:6px 8px;border:1px solid #b6c5cf;border-radius:6px;font-size:13px;min-width:180px;background:#fff}
 @media print{.header{position:static}.section{break-after:page}}
@@ -832,6 +950,13 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
           "daily fly changes over the trailing 20 trading days.</p></section>"
     )
 
+    # Custom fly combo section (client-side a*FlyA + b*FlyB tool)
+    combo_section = (
+        '<section class="section"><h2>Custom Fly Combo (points, pips)</h2>'
+        + _custom_fly_combo_body(fly_structs)
+        + "</section>"
+    )
+
     document = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -850,6 +975,7 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
 {history_section}
 {spread_section}
 {fly_section}
+{combo_section}
 </main>
 <script>{_JS}</script>
 </body></html>"""
