@@ -103,7 +103,7 @@ def build_curves(rows, asof):
     return curves, calibration
 
 
-def forward_rates(curves, asof, start_years, length_years):
+def forward_rates(curves, asof, start_years, length_years, *, include_float_basis=False):
     ql.Settings.instance().evaluationDate = asof
     calendar = ql.TARGET()
     spot = calendar.advance(asof, 2, ql.Days)
@@ -122,6 +122,9 @@ def forward_rates(curves, asof, start_years, length_years):
         return extension
     extension = check_horizon(curves['estr'], max(cf.date() for cf in ois.fixedLeg()+ois.overnightLeg()))
     rates = {'estr_pct': ois.fairRate()*100}
+    if include_float_basis:
+        floating_pv = {'estr': ois.overnightLegNPV() / ois.nominal()}
+        spread_pv01 = {'estr': ois.overnightLegBPS() / ois.nominal()}
     for name, index_type in [('eur3m', ql.Euribor3M), ('eur6m', ql.Euribor6M)]:
         index = index_type(ql.YieldTermStructureHandle(curves[name]))
         swap = ql.MakeVanillaSwap(ql.Period(length_years, ql.Years), index, 0.0, ql.Period(0, ql.Days),
@@ -137,9 +140,20 @@ def forward_rates(curves, asof, start_years, length_years):
         horizon = max(cf.date() for cf in swap.fixedLeg()+swap.floatingLeg())
         extension = max(extension, check_horizon(curves['estr'],horizon),check_horizon(curves[name],horizon))
         rates[name+'_pct'] = swap.fairRate()*100
+        if include_float_basis:
+            floating_pv[name] = swap.floatingLegNPV() / swap.nominal()
+            spread_pv01[name] = swap.floatingLegBPS() / swap.nominal()
+    float_basis = {}
+    if include_float_basis:
+        # Both forward swaps pay fixed and receive floating. The fair additive
+        # spread goes on the lower-index leg and equalizes the floating PVs.
+        float_basis = {
+            'float_3s6s_bp': (floating_pv['eur6m'] - floating_pv['eur3m']) / spread_pv01['eur3m'],
+            'float_estr_eur3m_bp': (floating_pv['eur3m'] - floating_pv['estr']) / spread_pv01['estr'],
+        }
     return dict(forward=f'{start_years}Y{length_years}Y', start_years=start_years, tenor_years=length_years,
                 effective_date=start.ISO(), maturity_date=ois.maturityDate().ISO(), **rates,
-                tail_extension_days=extension,
+                tail_extension_days=extension, **float_basis,
                 eur3m_minus_estr_bps=(rates['eur3m_pct']-rates['estr_pct'])*100,
                 eur6m_minus_eur3m_bps=(rates['eur6m_pct']-rates['eur3m_pct'])*100,
                 eur6m_minus_estr_bps=((rates['eur3m_pct']-rates['estr_pct'])*100
