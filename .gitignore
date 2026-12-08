@@ -64,6 +64,8 @@ Thumbs.db
 /fx_usdsgd_output/
 /fx_eurusd_output/
 /fx_combined_output/
+/fx_tn_output/
 /sofr_ff_monitor_output/
 /euribor_forward_ccp_output/
 /mbs_month_end_output/
+/mbs_tba_cpr_output/

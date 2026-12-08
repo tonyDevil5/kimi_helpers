@@ -1,4 +1,4 @@
-"""One MBS report: RV, perf regression, month-end seasonality, origination, TBA, JPM mean reversion, MBS/credit and 120d fair value.
+"""One MBS report: RV, perf regression, month-end seasonality, TBA 1M CPR, origination, TBA, JPM mean reversion, MBS/credit and 120d fair value.
 
 Run in mercury_env: python mbs_combined_report.py
 Use --from-existing to combine saved reports without refreshing the analyses.
@@ -52,12 +52,24 @@ def latest_month_end(folder: Path) -> Path:
     return max(candidates)[-1]
 
 
+def latest_tba_cpr(folder: Path) -> Path:
+    candidates = []
+    for path in folder.glob('MBS_TBA_CPR_Monitor*.html'):
+        match = re.search(r'_(\d{8})(?:_\d{6})?$', path.stem)
+        if match:
+            candidates.append((match.group(1), path.name, path))
+    if not candidates:
+        raise FileNotFoundError(f'No TBA CPR monitor HTML in {folder}; run without --from-existing first.')
+    return max(candidates)[-1]
+
+
 def report_sources(backtest_root: Path):
     examples = backtest_root/'strategy_example'
     return [
         ('mbs-rv', 'MBS RV', latest_mbs_rv(ROOT/'mbs_rv_output')),
         ('mbs-perf-regression', 'MBS performance regression', latest_perf_regression(ROOT/'mbs_perf_regression_output')),
         ('mbs-month-end-perf', 'MBS month-end seasonality', latest_month_end(ROOT/'mbs_month_end_output')),
+        ('mbs-tba-cpr', 'TBA 1M CPR', latest_tba_cpr(ROOT/'mbs_tba_cpr_output')),
         ('mbs-origination', 'MBS origination', latest_report(ROOT/'mbs_origination_output', 'MBS_Origination*.html')),
         ('tba-strategies', 'TBA strategies', examples/'tba_strategy_output'/'tba_strategy_analysis.html'),
         ('jpm-mean-reversion', 'JPM performance mean reversion', examples/'jpm_coupon_mean_reversion_output'/'jpm_coupon_mean_reversion.html'),
@@ -75,6 +87,7 @@ def refresh_reports(backtest_root: Path):
         (ROOT, ['mbs_rv_report.py', '--format', 'interactive']),
         (ROOT, ['mbs_perf_regression.py']),
         (ROOT, ['mbs_month_end_perf.py']),
+        (ROOT, ['mbs_tba_cpr_monitor.py']),
         (ROOT, ['mbs_origination_analysis.py']),
         (backtest_root, ['strategy_example/tba_strategy_backtest.py', '--update']),
         (backtest_root, ['strategy_example/jpm_coupon_mean_reversion.py']),
