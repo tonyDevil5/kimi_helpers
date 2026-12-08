@@ -36,7 +36,7 @@ AGENCIES = rv.COUPON_BASIS_AGENCIES          # ["FN", "G2"]
 COUPONS = rv.COUPONS                          # 2.0 ... 6.5
 WINDOWS = [10, 20, 30]                        # rolling-sum windows (days)
 RECENT_DAYS = 250                             # trading days in daily-orig charts
-BAR_DAYS = 30                                 # most recent days in bar chart
+BAR_WINDOWS = [30, 60, 90]                    # trailing trading-day presets for the bar chart
 MIN_OBS = 250                                 # minimum common history for a coupon
 
 _AGENCY_MAP = {"FNMA": "FN", "GNMAII": "G2"}
@@ -247,8 +247,9 @@ def daily_orig_fig(orig: pd.DataFrame, view: str = "FN") -> go.Figure:
 BAR_VIEWS = ["FN", "G2", "Combined"]           # view selector options for the bar chart
 
 
-def recent_bar_fig(orig: pd.DataFrame, view: str = "Combined") -> go.Figure:
-    """Stacked bars of origination over the most recent BAR_DAYS days.
+def recent_bar_fig(orig: pd.DataFrame, view: str = "Combined",
+                   days: int = 30) -> go.Figure:
+    """Stacked bars of origination over the most recent `days` trading days.
 
     view: "FN"/"G2" stack that agency's coupons; "Combined" sums FN and G2
     origination for the same coupon before stacking.
@@ -265,13 +266,13 @@ def recent_bar_fig(orig: pd.DataFrame, view: str = "Combined") -> go.Figure:
             frame[label] = orig[parts].sum(axis=1)
             cols.append(label)
         subtitle = "FN + G2 origination summed per coupon, stacked ($mm per day)"
-        title = f"Daily origination - last {BAR_DAYS} trading days (stacked, FN+G2 combined)"
+        title = f"Daily origination - last {days} trading days (stacked, FN+G2 combined)"
     else:
         cols = [c for c in orig.columns if c.startswith(f"{view} ")]
         frame = orig
         subtitle = f"Stacked by {view} coupon ($mm per day)"
-        title = f"Daily origination - last {BAR_DAYS} trading days (stacked, {view})"
-    recent = frame[cols].tail(BAR_DAYS)
+        title = f"Daily origination - last {days} trading days (stacked, {view})"
+    recent = frame[cols].tail(days)
     fig = go.Figure()
     for col in cols:
         fig.add_trace(go.Bar(x=_xs(recent.index), y=recent[col].values,
@@ -409,19 +410,27 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
     daily_parts.append("</div></div>")
 
     sel_bar = "sel-bar"
+    sel_barwin = "sel-barwin"
     bar_opts = "".join(
         f'<option value="{v}"{ " selected" if v == "Combined" else ""}>{v}'
         f'{" (FN+G2 same coupon)" if v == "Combined" else ""}</option>'
         for v in BAR_VIEWS)
+    barwin_opts = "".join(
+        f'<option value="{w}"{ " selected" if w == BAR_WINDOWS[0] else ""}>{w}d</option>'
+        for w in BAR_WINDOWS)
     bar_parts = [
-        f'<div class="panel"><h2>Recent daily origination (stacked, last {BAR_DAYS}d)</h2><div class="body">'
+        '<div class="panel"><h2>Recent daily origination (stacked)</h2><div class="body">'
         '<div class="dropdown-bar"><label>View: '
-        f'<select class="dd-select" id="{sel_bar}">{bar_opts}</select></label></div>'
+        f'<select class="dd-select" id="{sel_bar}">{bar_opts}</select></label> '
+        '<label>Window: '
+        f'<select class="dd-select" id="{sel_barwin}">{barwin_opts}</select></label></div>'
     ]
     for v in BAR_VIEWS:
-        bar_parts.append(fb.fig_block(
-            recent_bar_fig(orig, v), hidden=v != "Combined",
-            select=(sel_bar, v)))
+        for w in BAR_WINDOWS:
+            hidden = not (v == "Combined" and w == BAR_WINDOWS[0])
+            bar_parts.append(fb.fig_block(
+                recent_bar_fig(orig, v, w), hidden=hidden,
+                select=(f"{sel_bar}|{sel_barwin}", f"{v}|{w}")))
     bar_parts.append("</div></div>")
 
     # Dual-axis rolling chart: two dropdowns (coupon, window)
