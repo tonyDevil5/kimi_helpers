@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,7 +68,9 @@ class PairCfg:
     points_ccy: str     # currency prefix of the forward-points tickers
     pip_scale: float    # points -> outright units
     output_dir: Path
+    calendar_codes: tuple = ("US",)  # joint holiday calendar legs
     quote_note: str = ""
+    extra_tickers: tuple = ()  # extra series fetched/cached alongside (e.g. fixing)
 
     @property
     def points_tickers(self) -> Dict[int, str]:
@@ -75,7 +78,8 @@ class PairCfg:
 
     @property
     def all_tickers(self) -> List[str]:
-        return [self.spot_ticker] + [self.points_tickers[n] for n in TENOR_MONTHS]
+        return ([self.spot_ticker] + [self.points_tickers[n] for n in TENOR_MONTHS]
+                + list(self.extra_tickers))
 
     @property
     def title(self) -> str:
@@ -103,15 +107,16 @@ _ROOT = Path(__file__).parent
 
 PAIRS: Dict[str, PairCfg] = {
     "USDHKD": PairCfg("USDHKD", "USD/HKD", "USD", "HKD", "USDHKD Curncy", "HKD",
-                      1e-4, _ROOT / "fx_usdhkd_output"),
+                      1e-4, _ROOT / "fx_usdhkd_output", calendar_codes=("US", "HK")),
     "USDCNH": PairCfg("USDCNH", "USD/CNH", "USD", "CNH", "USDCNH Curncy", "CNH",
-                      1e-4, _ROOT / "fx_usdcnh_output"),
+                      1e-4, _ROOT / "fx_usdcnh_output", calendar_codes=("US", "CN", "HK"),
+                      extra_tickers=("FCCNYFIX Index",)),
     "USDJPY": PairCfg("USDJPY", "USD/JPY", "USD", "JPY", "USDJPY Curncy", "JPY",
-                      1e-2, _ROOT / "fx_usdjpy_output"),
+                      1e-2, _ROOT / "fx_usdjpy_output", calendar_codes=("US", "JP")),
     "USDSGD": PairCfg("USDSGD", "USD/SGD", "USD", "SGD", "USDSGD Curncy", "SGD",
-                      1e-4, _ROOT / "fx_usdsgd_output"),
+                      1e-4, _ROOT / "fx_usdsgd_output", calendar_codes=("US", "SG")),
     "EURUSD": PairCfg("EURUSD", "EUR/USD", "EUR", "USD", "EURUSD Curncy", "EUR",
-                      1e-4, _ROOT / "fx_eurusd_output",
+                      1e-4, _ROOT / "fx_eurusd_output", calendar_codes=("US", "TARGET"),
                       quote_note="EUR is quoted as EURUSD per market convention "
                                  "(the pair is EUR/USD, not USD/EUR)."),
 }
@@ -173,9 +178,13 @@ def load_history(cfg: PairCfg, offline: bool = False) -> pd.DataFrame:
     if not offline:
         today = pd.Timestamp.today().normalize()
         cold_start = (today - pd.Timedelta(days=HIST_DAYS)).date().isoformat()
-        if cached.empty or cached.index.min() > pd.Timestamp(cold_start) + pd.Timedelta(days=7):
-            # Cold start, or the cache begins after the desired history start:
-            # one-time full backfill (merged into the cache below).
+        new_columns = (not cached.empty
+                       and any(cached[c].dropna().empty for c in cfg.all_tickers))
+        if (cached.empty or new_columns
+                or cached.index.min() > pd.Timestamp(cold_start) + pd.Timedelta(days=7)):
+            # Cold start, a newly added ticker with no cached history, or the
+            # cache begins after the desired history start: one-time full
+            # backfill (merged into the cache below).
             start = cold_start
         else:
             start = max(
@@ -243,6 +252,25 @@ def _dod(s: pd.Series) -> float:
     return float(s.iloc[-1] - s.iloc[-2])
 
 
+def _beta_spot(s: pd.Series, spot: pd.Series, window: int = Z_WINDOW):
+    """OLS beta (and R^2) of daily changes of s (pips) on daily changes of the
+    spot outright (outright units) over the trailing window: how many pips the
+    structure moves per one unit of spot move."""
+    df = pd.concat([s.diff().rename("y"), spot.diff().rename("x")], axis=1).dropna().tail(window)
+    if len(df) < 30:
+        return np.nan, np.nan
+    x, y = df["x"].to_numpy(), df["y"].to_numpy()
+    xm, ym = x.mean(), y.mean()
+    sxx = float(((x - xm) ** 2).sum())
+    if sxx == 0:
+        return np.nan, np.nan
+    beta = float(((x - xm) * (y - ym)).sum() / sxx)
+    resid = y - (ym + beta * (x - xm))
+    sst = float(((y - ym) ** 2).sum())
+    r2 = float(1.0 - (resid ** 2).sum() / sst) if sst > 0 else np.nan
+    return beta, r2
+
+
 def build_points(hist: pd.DataFrame, cfg: PairCfg) -> pd.DataFrame:
     """DataFrame of forward points in pips (1M..12M columns), fully populated rows."""
     out = pd.DataFrame(index=hist.index)
@@ -272,11 +300,14 @@ def build_stats(outrights: pd.DataFrame, points: pd.DataFrame,
             "points_dod": np.nan,
             "carry_ann": np.nan,
             "vol_20d": np.nan,
+            "beta_spot": np.nan,
+            "r2_spot": np.nan,
         }
         if label != "Spot":
             n = int(label[:-1])
             pts = points[label].dropna()
             recent = pts.tail(Z_WINDOW)
+            beta, r2 = _beta_spot(pts, outrights["Spot"])
             row.update({
                 "points": float(pts.iloc[-1]),
                 "points_dod": _dod(pts),
@@ -289,6 +320,8 @@ def build_stats(outrights: pd.DataFrame, points: pd.DataFrame,
                 # equals the base-terms rate differential on the quoted pair.
                 "carry_ann": float(-pts.iloc[-1] * cfg.pip_scale / spot_now * (12.0 / n) * 100.0),
                 "vol_20d": _vol20d(pts),
+                "beta_spot": beta,
+                "r2_spot": r2,
             })
         stats[label] = row
     return stats
@@ -351,6 +384,142 @@ def fig_forward_curve(points: pd.DataFrame, cfg: PairCfg) -> go.Figure:
     _apply_layout(
         fig, f"{cfg.pair} Forward Points Curve vs 250d Range",
         subtitle=f"As of {as_of}  |  band = trailing {Z_WINDOW}d min/max of each tenor's points (pips)",
+    )
+    return fig
+
+
+def _joint_calendar(codes: tuple):
+    """QuantLib joint holiday calendar for the pair's currency centers."""
+    import QuantLib as ql
+    cal_map = {
+        "US": ql.UnitedStates(ql.UnitedStates.Settlement),
+        "HK": ql.HongKong(ql.HongKong.HKEx),
+        "CN": ql.China(ql.China.IB),
+        "JP": ql.Japan(),
+        "SG": ql.Singapore(ql.Singapore.SGX),
+        "UK": ql.UnitedKingdom(),
+        "TARGET": ql.TARGET(),
+    }
+    return ql.JointCalendar(*[cal_map[c] for c in codes])
+
+
+# Holidays beyond QuantLib's coverage. QuantLib only hardcodes officially
+# announced holidays (published year by year); add known future closures here
+# as they become known. Keyed by calendar code.
+_CN_EXTRA_HOLIDAYS = {
+    # 2027 Lunar New Year: CNY is Sat 2027-02-06, official holiday Feb 8-12
+    *{(2027, 2, d) for d in range(8, 13)},
+}
+_HK_EXTRA_HOLIDAYS = {
+    # 2027 Chung Yeung Festival (observed) - not yet in QuantLib's HKEx calendar
+    (2027, 10, 8),
+}
+_EXTRA_HOLIDAYS = {"CN": _CN_EXTRA_HOLIDAYS, "HK": _HK_EXTRA_HOLIDAYS}
+
+
+def _is_biz_day(d, joint, codes: tuple) -> bool:
+    """Joint-calendar business day, plus backstops for holidays whose official
+    schedule is not yet in QuantLib: China's Oct 1-7 National Day rule and any
+    explicitly listed future holidays per calendar (_EXTRA_HOLIDAYS)."""
+    if not joint.isBusinessDay(d):
+        return False
+    if "CN" in codes:
+        if d.month() == 10 and 1 <= d.dayOfMonth() <= 7:
+            return False
+    ymd = (d.year(), d.month(), d.dayOfMonth())
+    for code in codes:
+        if ymd in _EXTRA_HOLIDAYS.get(code, ()):
+            return False
+    return True
+
+
+def _forward_bucket_dates(as_of: pd.Timestamp, cfg: PairCfg) -> List[pd.Timestamp]:
+    """FX-style dates: spot = as_of + 2 good business days on the joint calendar
+    (rolled forward over either currency's holidays), then each tenor end =
+    spot + nM, modified-following on the joint calendar. Returns 13 dates:
+    [spot, 1M, 2M, ..., 12M]."""
+    import QuantLib as ql
+    joint = _joint_calendar(cfg.calendar_codes)
+    codes = cfg.calendar_codes
+    # Spot: count 2 good business days forward from as_of.
+    d = ql.Date(as_of.day, as_of.month, as_of.year)
+    good = 0
+    while good < 2:
+        d = joint.advance(d, ql.Period(1, ql.Days), ql.Following)
+        if _is_biz_day(d, joint, codes):
+            good += 1
+    spot = d
+    dates = [spot]
+    for n in TENOR_MONTHS:
+        end = joint.advance(spot, ql.Period(n, ql.Months), ql.ModifiedFollowing)
+        while not _is_biz_day(end, joint, codes):
+            end = joint.advance(end, ql.Period(1, ql.Days), ql.Following)
+        dates.append(end)
+    return [pd.Timestamp(d.year(), d.month(), d.dayOfMonth()) for d in dates]
+
+
+def fig_daily_pips(points: pd.DataFrame, cfg: PairCfg) -> go.Figure:
+    """Implied daily forward points (pips/day) per bucket, drawn as a step
+    function over actual FX dates: spot = T+2 joint-calendar business days,
+    bucket n = spot+nM (modified following); step height = (pts(nM) -
+    pts((n-1)M)) / actual calendar days in the bucket."""
+    as_of = points.index[-1]
+    bucket_dates = _forward_bucket_dates(as_of, cfg)
+    day_counts = [(bucket_dates[i + 1] - bucket_dates[i]).days
+                  for i in range(len(TENOR_MONTHS))]
+
+    def to_steps(levels: List[float]) -> List[float]:
+        steps, prev = [], 0.0
+        for p, days in zip(levels, day_counts):
+            steps.append((p - prev) / days)
+            prev = p
+        return steps
+
+    labels = [f"{n}M" for n in TENOR_MONTHS]
+    ranges = [f"{bucket_dates[i]:%Y-%m-%d} to {bucket_dates[i + 1]:%Y-%m-%d} "
+              f"({day_counts[i]}d)" for i in range(len(TENOR_MONTHS))]
+    current = to_steps([float(points[c].iloc[-1]) for c in labels])
+    median = to_steps([float(points[c].tail(Z_WINDOW).median()) for c in labels])
+    # Bucket n covers dates[i]..dates[i+1]; with shape="hv" the value at the
+    # left edge holds across the bucket.
+    xs = bucket_dates[:-1]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=xs, y=median, mode="lines", name="250d median",
+        line=dict(color="#94a3b8", width=1.4, dash="dash", shape="hv"),
+        hovertemplate="%{text}: %{y:+.2f} pips/day<extra>250d median</extra>",
+        text=ranges,
+    ))
+    fig.add_trace(go.Scatter(
+        x=xs, y=current, mode="lines+markers", name="Current curve",
+        line=dict(color="#dc2626", width=2.2, shape="hv"), marker=dict(size=7),
+        hovertemplate="%{text}: %{y:+.2f} pips/day<extra>Current</extra>",
+        text=ranges,
+    ))
+    # Day-count label above each segment, at the bucket midpoint.
+    mid_x = [bucket_dates[i] + (bucket_dates[i + 1] - bucket_dates[i]) / 2
+             for i in range(len(TENOR_MONTHS))]
+    y_hi = max(max(current), max(median))
+    y_lo = min(min(current), min(median))
+    y_span = (y_hi - y_lo) or 1.0
+    fig.add_trace(go.Scatter(
+        x=mid_x, y=[max(c, m) + 0.05 * y_span for c, m in zip(current, median)],
+        mode="text", text=[f"{lbl}<br>{d}d" for lbl, d in zip(labels, day_counts)],
+        textposition="top center", textfont=dict(size=10, color="#64748b"),
+        showlegend=False, hoverinfo="skip",
+    ))
+    fig.update_xaxes(
+        title_text="Forward bucket (actual dates; spot = T+2, tenor ends modified-following)",
+        tickformat="%b %d",
+    )
+    fig.update_yaxes(title_text="Implied forward points per calendar day (pips/day)",
+                     zeroline=True, zerolinecolor="#64748b", zerolinewidth=1,
+                     range=[y_lo - 0.10 * y_span, y_hi + 0.30 * y_span])
+    spot_txt = f"{bucket_dates[0]:%Y-%m-%d}"
+    _apply_layout(
+        fig, f"{cfg.pair} Implied Daily Forward Points (Step Function)",
+        subtitle=f"As of {as_of.date()}  |  spot date {spot_txt} (T+2, joint calendar)  |  "
+                 "bucket n = (points(nM) − points((n−1)M)) / actual calendar days in bucket",
     )
     return fig
 
@@ -442,35 +611,75 @@ def _fmt(x: float, fmt: str = "{:.4f}", na: str = "n/a") -> str:
     return fmt.format(x) if pd.notna(x) else na
 
 
-def _with_dod(value: float, dod: float, fmt: str, dod_fmt: str, na: str = "—") -> str:
-    """Leading value plus a small colored day-over-day change in parentheses.
+def _beta_cell(beta: float, r2: float, max_abs: float) -> tuple:
+    """(html, style) for a β vs Spot cell: leading beta plus muted R^2 span,
+    diverging green/red background scaled to the table's max |beta|."""
+    if pd.isna(beta):
+        return "—", ""
+    txt = f"{beta:+.2f}"
+    if pd.notna(r2):
+        txt += (f' <span style="color:#94a3b8;font-size:10px">'
+                f'(R² {r2:.2f})</span>')
+    style = ""
+    if max_abs > 0:
+        t = min(1.0, abs(beta) / max_abs)
+        if beta >= 0:
+            r, g, b = int(255 - 150 * t), 255, int(255 - 150 * t)
+        else:
+            r, g, b = 255, int(255 - 150 * t), int(255 - 150 * t)
+        style = f' style="background:#{r:02x}{g:02x}{b:02x}"'
+    return txt, style
+
+
+def _with_dod(value: float, dod: float, fmt: str, dod_fmt: str, na: str = "—",
+              sub: Optional[str] = None) -> str:
+    """Leading value plus a small colored day-over-day change in parentheses,
+    optionally with a muted second line (e.g. a maturity date) beneath.
     Returns raw HTML (the leading numeric text stays first so the table
     sorter's leading-number parse keeps numeric sort)."""
     base = html.escape(_fmt(value, fmt, na))
-    if pd.isna(dod):
-        return base
-    color = "#059669" if dod > 0 else "#dc2626" if dod < 0 else "#64748b"
-    return (f'{base} <span style="color:{color};font-size:10px">'
-            f'({dod:+{dod_fmt}})</span>')
+    if pd.notna(dod):
+        color = "#059669" if dod > 0 else "#dc2626" if dod < 0 else "#64748b"
+        base += (f' <span style="color:{color};font-size:10px">'
+                 f'({dod:+{dod_fmt}})</span>')
+    if sub:
+        base += f'<br><span style="color:#94a3b8;font-size:10px">→ {html.escape(sub)}</span>'
+    return base
 
 
-def _summary_table_html(stats: Dict[str, Dict[str, float]]) -> str:
+def _maturity_map(latest: pd.Timestamp, cfg: PairCfg) -> Dict[int, str]:
+    """Forward maturity date per tenor (0 = spot), keyed by tenor months.
+    Uses the pair's FX settlement convention: spot = latest quote date + 2
+    good business days on the joint currency holiday calendar, each tenor
+    end = spot + nM modified-following (same helper as the daily-pips chart)."""
+    dates = _forward_bucket_dates(latest, cfg)
+    return {n: d.strftime("%Y-%m-%d") for n, d in enumerate(dates)}
+
+
+def _summary_table_html(stats: Dict[str, Dict[str, float]],
+                        mats: Optional[Dict[int, str]] = None) -> str:
     cols = ["Tenor", "Outright", "Fwd Points (pips)", "Ann. Carry (%, fwd buyer)",
-            "Vol 20d (pips)",
+            "Vol 20d (pips)", "β vs Spot",
             f"Min {Z_WINDOW}d (pips)", f"Median {Z_WINDOW}d (pips)",
             f"Max {Z_WINDOW}d (pips)", "Pctile Rank (%)", f"z{Z_WINDOW}d"]
     labels = ["Spot"] + [f"{n}M" for n in TENOR_MONTHS]
+    max_abs_beta = max((abs(r["beta_spot"]) for r in stats.values()
+                        if pd.notna(r["beta_spot"])), default=0.0)
     parts = ['<div class="table-wrap"><table class="data-table sortable-table"><thead><tr>']
     parts += [f"<th>{html.escape(c)}</th>" for c in cols]
     parts.append("</tr></thead><tbody>")
     for label in labels:
         row = stats[label]
+        tenor_m = 0 if label == "Spot" else int(label[:-1])
+        mat_sub = mats[tenor_m] if mats else None
         values = {
             "Tenor": html.escape(label),
-            "Outright": _with_dod(row["latest"], row["outright_dod"], "{:.4f}", ".4f"),
+            "Outright": _with_dod(row["latest"], row["outright_dod"], "{:.4f}", ".4f",
+                                  sub=mat_sub),
             "Fwd Points (pips)": _with_dod(row["points"], row["points_dod"], "{:+.1f}", ".1f"),
             "Ann. Carry (%, fwd buyer)": html.escape(_fmt(row["carry_ann"], "{:+.2f}", "—")),
             "Vol 20d (pips)": html.escape(_fmt(row["vol_20d"], "{:.1f}", "—")),
+            "β vs Spot": _beta_cell(row["beta_spot"], row["r2_spot"], max_abs_beta)[0],
             f"Min {Z_WINDOW}d (pips)": html.escape(_fmt(row["min_250d"], "{:+.1f}", "—")),
             f"Median {Z_WINDOW}d (pips)": html.escape(_fmt(row["median_250d"], "{:+.1f}", "—")),
             f"Max {Z_WINDOW}d (pips)": html.escape(_fmt(row["max_250d"], "{:+.1f}", "—")),
@@ -484,6 +693,8 @@ def _summary_table_html(stats: Dict[str, Dict[str, float]]) -> str:
                 color = _z_color(row["z_250d"])
                 if color:
                     style = f' style="background:{color}"'
+            elif c == "β vs Spot":
+                style = _beta_cell(row["beta_spot"], row["r2_spot"], max_abs_beta)[1]
             elif c == "Tenor":
                 style = ' style="font-weight:bold"'
             parts.append(f"<td{style}>{values[c]}</td>")
@@ -554,12 +765,15 @@ FLY_LEG = {
 }
 
 
-def build_structure_stats(structs: "Dict[str, pd.Series]") -> Dict[str, Dict[str, float]]:
-    """Current value plus 250d min/median/max, pctile rank and z per structure."""
+def build_structure_stats(structs: "Dict[str, pd.Series]",
+                          spot: Optional[pd.Series] = None) -> Dict[str, Dict[str, float]]:
+    """Current value plus 250d min/median/max, pctile rank, z, vol and
+    (if spot is given) OLS beta vs spot per structure."""
     stats: Dict[str, Dict[str, float]] = {}
     for name, series in structs.items():
         s = series.dropna()
         recent = s.tail(Z_WINDOW)
+        beta, r2 = _beta_spot(s, spot) if spot is not None else (np.nan, np.nan)
         stats[name] = {
             "latest": float(s.iloc[-1]),
             "dod": _dod(s),
@@ -569,6 +783,8 @@ def build_structure_stats(structs: "Dict[str, pd.Series]") -> Dict[str, Dict[str
             "pct_rank": _pct_rank(s, Z_WINDOW),
             "z_250d": _zscore(s, Z_WINDOW),
             "vol_20d": _vol20d(s),
+            "beta_spot": beta,
+            "r2_spot": r2,
         }
     return stats
 
@@ -576,24 +792,33 @@ def build_structure_stats(structs: "Dict[str, pd.Series]") -> Dict[str, Dict[str
 def _structure_table_html(structs: "Dict[str, pd.Series]",
                           stats: Dict[str, Dict[str, float]],
                           leg_map: Optional[Dict[str, str]] = None,
-                          roll_map: Optional[Dict[str, float]] = None) -> str:
+                          roll_map: Optional[Dict[str, float]] = None,
+                          mats: Optional[Dict[int, str]] = None) -> str:
     cols = (["Structure", "Leg"] if leg_map else ["Structure"]) + \
-           ["Current (pips)", "Vol 20d (pips)"] + \
+           ["Current (pips)", "Vol 20d (pips)", "β vs Spot"] + \
            (["Roll-down 1M (pips)"] if roll_map is not None else []) + \
            [f"Min {Z_WINDOW}d (pips)", f"Median {Z_WINDOW}d (pips)",
             f"Max {Z_WINDOW}d (pips)", "Pctile Rank (%)", f"z{Z_WINDOW}d"]
     max_abs_roll = max((abs(v) for v in roll_map.values() if pd.notna(v)),
                        default=0.0) if roll_map is not None else 0.0
+    max_abs_beta = max((abs(r["beta_spot"]) for r in stats.values()
+                        if pd.notna(r["beta_spot"])), default=0.0)
     parts = ['<div class="table-wrap"><table class="data-table sortable-table"><thead><tr>']
     parts += [f"<th>{html.escape(c)}</th>" for c in cols]
     parts.append("</tr></thead><tbody>")
     for name in structs:
         row = stats[name]
+        mat_sub = None
+        if mats:
+            legs = [int(x) for x in re.findall(r"\d+", name)]
+            mat_sub = " / ".join(mats[m] for m in legs)
         values = {
             "Structure": html.escape(name),
             "Leg": html.escape(leg_map[name]) if leg_map else "",
-            "Current (pips)": _with_dod(row["latest"], row["dod"], "{:+.1f}", ".1f"),
+            "Current (pips)": _with_dod(row["latest"], row["dod"], "{:+.1f}", ".1f",
+                                        sub=mat_sub),
             "Vol 20d (pips)": html.escape(_fmt(row["vol_20d"], "{:.1f}", "—")),
+            "β vs Spot": _beta_cell(row["beta_spot"], row["r2_spot"], max_abs_beta)[0],
             "Roll-down 1M (pips)": html.escape(
                 _fmt(roll_map[name], "{:+.1f}", "—") if roll_map is not None else ""),
             f"Min {Z_WINDOW}d (pips)": html.escape(_fmt(row["min_250d"], "{:+.1f}")),
@@ -609,6 +834,8 @@ def _structure_table_html(structs: "Dict[str, pd.Series]",
                 color = _z_color(row["z_250d"])
                 if color:
                     style = f' style="background:{color}"'
+            elif c == "β vs Spot":
+                style = _beta_cell(row["beta_spot"], row["r2_spot"], max_abs_beta)[1]
             elif c == "Roll-down 1M (pips)" and roll_map is not None:
                 roll = roll_map[name]
                 if pd.notna(roll) and max_abs_roll > 0:
@@ -826,18 +1053,41 @@ class _ReportBuilder:
         )
 
 
-def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
+def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
+               points: pd.DataFrame,
                stats: Dict[str, Dict[str, float]],
                curve_structs: "Dict[str, pd.Series]",
                fly_structs: "Dict[str, pd.Series]",
                report_path: Path) -> Path:
     builder = _ReportBuilder()
     as_of = outrights.index[-1].date()
+    mats = _maturity_map(pd.Timestamp(as_of), cfg)
+
+    def _fixing_section() -> str:
+        """Fixing minus spot (pips) for pairs with a fixing in extra_tickers."""
+        if not cfg.extra_tickers:
+            return ""
+        fix_ticker = cfg.extra_tickers[0]
+        if fix_ticker not in hist.columns or hist[fix_ticker].dropna().empty:
+            return ""
+        diff = (hist[fix_ticker] - hist[cfg.spot_ticker]).dropna() / cfg.pip_scale
+        if len(diff) < MIN_OBS:
+            return ""
+        fig = fig_history("Fix − Spot", diff, "pips", "+.1f",
+                          what=f"{fix_ticker} − {cfg.key} Spot", pair=cfg.pair)
+        return (
+            f'<section class="section"><h2>Fixing vs Spot - {html.escape(fix_ticker)} minus {html.escape(cfg.key)}</h2>'
+            + builder.fig_block(fig, always=True)
+            + f'<p class="note">{html.escape(fix_ticker)} (daily official fixing) minus '
+              f"{html.escape(cfg.key)} spot, in pips; positive = fixing set above "
+              "spot (fixing weaker than the market). Shown with rolling "
+              f"{Z_WINDOW}d mean ±1σ/±2σ bands.</p></section>"
+        )
 
     quote_note_html = f'<p class="note">{html.escape(cfg.quote_note)}</p>' if cfg.quote_note else ""
     summary_section = (
         f'<section class="section"><h2>Summary - {html.escape(cfg.pair)} Spot and Forward Points</h2>'
-        + _summary_table_html(stats)
+        + _summary_table_html(stats, mats=mats)
         + f'<p class="note">Outright = spot + points × {cfg.pip_scale:g}. '
           f"Negative points = {cfg.terms} forward premium ({cfg.pair} forward below "
           f"spot), i.e. implied {cfg.base} rate above {cfg.terms} rate over the "
@@ -847,9 +1097,17 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
           f"{cfg.base}−{cfg.terms} rate differential. Range stats, percentile rank and "
           f"z-score are computed on the forward-points (pips) series vs the trailing "
           f"{Z_WINDOW} trading days; z capped at ±3 for coloring. Vol 20d (pips) = "
-          "std of daily point changes over the trailing 20 trading days. The Spot row has no "
+          "std of daily point changes over the trailing 20 trading days. "
+          f"β vs Spot = OLS slope of daily points changes (pips) on daily "
+          f"spot-outright changes over the trailing {Z_WINDOW} trading days, with "
+          "R² shown small: how many pips the points move per 1 outright unit of "
+          "spot move (per 0.01: divide by 100). Small for pegged pairs (HKD), "
+          "meaningful for floating pairs. The Spot row has no "
           "points series, so its range stats are dashed out (its outright is shown "
-          "for reference only).</p>"
+          "for reference only). The → date beneath each outright is the forward "
+          "maturity: latest quote date + 2 good business days (T+2 settlement) "
+          "on the joint currency holiday calendar, + tenor months "
+          "modified-following).</p>"
         + quote_note_html
         + "</section>"
     )
@@ -858,6 +1116,20 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
         '<section class="section"><h2>Forward Points Curve vs 250d Range</h2>'
         + builder.fig_block(fig_forward_curve(points, cfg), always=True)
         + "</section>"
+    )
+
+    daily_pips_section = (
+        '<section class="section"><h2>Implied Daily Forward Points (Step Function)</h2>'
+        + builder.fig_block(fig_daily_pips(points, cfg), always=True)
+        + '<p class="note">Each step shows the implied daily accrual of forward '
+          "points inside that bucket over actual FX dates: spot = as-of + 2 good "
+          "business days on the joint holiday calendar of both currencies (rolled "
+          "forward over either currency's holidays), and each tenor end = spot + "
+          "nM with modified-following adjustment on the same joint calendar. "
+          "Step height = (points(nM) − points((n−1)M)) / actual calendar days in "
+          "the bucket; hover shows each bucket's exact dates and length. A step "
+          "above/below the dashed 250d-median step means that segment of the "
+          "curve is accreting points faster/slower than usual.</p></section>"
     )
 
     def _history_dropdown(group: str, series_map: "Dict[str, pd.Series]",
@@ -917,37 +1189,49 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
     )
 
     # Curve spreads section
-    curve_stats = build_structure_stats(curve_structs)
+    curve_stats = build_structure_stats(curve_structs, spot=outrights["Spot"])
     curve_rolls = curve_roll_map(curve_structs, points)
     spread_section = (
         '<section class="section"><h2>Forward Curve — Spreads (points, pips)</h2>'
         + _structure_table_html(curve_structs, curve_stats, leg_map=CURVE_LEG,
-                                roll_map=curve_rolls)
+                                roll_map=curve_rolls, mats=mats)
         + _history_dropdown("curve", curve_structs, "2M-1M", "Curve Spread")
         + '<p class="note">Spread aM-bM = pts(aM) − pts(bM). A negative spread '
           "means the curve is inverted (more negative points at longer tenors). "
           "Leg \"1M\" = 11 adjacent monthly spreads (2M-1M..12M-11M); leg \"3M\" = "
           "nine 3-month-spaced spreads (4M-1M..12M-9M), which includes the "
           "standard 6M-3M, 9M-6M and 12M-9M structures. Vol 20d (pips) = std of "
-          "daily spread changes over the trailing 20 trading days. "
+          f"daily spread changes over the trailing 20 trading days. β vs Spot = "
+          f"OLS slope of daily spread changes (pips) on daily spot-outright "
+          f"changes over the trailing {Z_WINDOW} trading days (R² shown small): "
+          "how many pips the spread moves per 1 unit of spot. "
           "Roll-down 1M (pips) = current spread minus today's value of the "
           "spread it ages into in one month, aM-bM → (a−1)M-(b−1)M, computed "
           "on today's points with 0M = spot (0 points); positive = earns roll "
-          "for a long-spread position.</p></section>"
+          "for a long-spread position. The → line beneath each current value "
+          "shows the maturity of each leg, left to right in the order of the "
+          "structure name (T+2 spot + tenor, modified-following, joint "
+          "currency calendar).</p></section>"
     )
 
     # Flies section
-    fly_stats = build_structure_stats(fly_structs)
+    fly_stats = build_structure_stats(fly_structs, spot=outrights["Spot"])
     fly_section = (
         '<section class="section"><h2>Forward Flies (points, pips)</h2>'
-        + _structure_table_html(fly_structs, fly_stats, leg_map=FLY_LEG)
+        + _structure_table_html(fly_structs, fly_stats, leg_map=FLY_LEG, mats=mats)
         + _history_dropdown("fly", fly_structs, "1M2M3M", "Fly")
         + '<p class="note">Fly aMbMcM = 2×pts(bM) − pts(aM) − pts(cM); a positive '
           "fly means the belly tenor's points are rich (less negative) vs the "
           "wings. Leg \"1M\" = ten monthly flies (1M2M3M..10M11M12M); leg \"3M\" = "
           "six 3-month-spaced flies (1M4M7M..6M9M12M), which includes the "
           "standard 3M6M9M and 6M9M12M structures. Vol 20d (pips) = std of "
-          "daily fly changes over the trailing 20 trading days.</p></section>"
+          "daily fly changes over the trailing 20 trading days. β vs Spot = "
+          f"OLS slope of daily fly changes (pips) on daily spot-outright "
+          f"changes over the trailing {Z_WINDOW} trading days (R² shown small): "
+          "how many pips the fly moves per 1 unit of spot. The → line "
+          "beneath each current value shows the maturity of each leg, left to "
+          "right in the order of the structure name (T+2 spot + tenor, "
+          "modified-following, joint currency calendar).</p></section>"
     )
 
     # Custom fly combo section (client-side a*FlyA + b*FlyB tool)
@@ -956,6 +1240,8 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
         + _custom_fly_combo_body(fly_structs)
         + "</section>"
     )
+
+    fixing_section = _fixing_section()
 
     document = f"""<!doctype html>
 <html lang="en">
@@ -971,7 +1257,9 @@ def build_html(cfg: PairCfg, outrights: pd.DataFrame, points: pd.DataFrame,
 <div class="tb-sub">as of {as_of}  |  {html.escape(cfg.methodology)}</div></nav>
 <main>
 {summary_section}
+{fixing_section}
 {curve_section}
+{daily_pips_section}
 {history_section}
 {spread_section}
 {fly_section}
@@ -1071,7 +1359,8 @@ def run_pair(cfg: PairCfg, offline: bool = False) -> Path:
     report_path = cfg.output_dir / f"{cfg.key}_Forward_Monitor_{as_of}.html"
 
     print("Building interactive HTML report...")
-    build_html(cfg, outrights, points, stats, curve_structs, fly_structs, report_path)
+    build_html(cfg, hist, outrights, points, stats, curve_structs, fly_structs,
+               report_path)
 
     print_console_summary(cfg, outrights, stats, report_path)
     _print_structure_summary("Curve spreads (standard)",

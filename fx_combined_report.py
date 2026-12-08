@@ -26,6 +26,7 @@ PAIR_MONITORS = [
     ("usdjpy", "USD/JPY forwards", "fx_usdjpy_monitor.py", "fx_usdjpy_output", "USDJPY_Forward_Monitor_????????.html"),
     ("usdsgd", "USD/SGD forwards", "fx_usdsgd_monitor.py", "fx_usdsgd_output", "USDSGD_Forward_Monitor_????????.html"),
     ("eurusd", "EUR/USD forwards", "fx_eurusd_monitor.py", "fx_eurusd_output", "EURUSD_Forward_Monitor_????????.html"),
+    ("fx-tn", "FX T/N comparison", "fx_tn_monitor.py", "fx_tn_output", "FX_TN_Comparison_????????.html"),
 ]
 
 
