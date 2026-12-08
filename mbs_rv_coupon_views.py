@@ -30,11 +30,12 @@ def add_performance(builder, dat):
     payload = performance_payload(dat)
     encoded = json.dumps(payload).replace("</", "<\\/")
     body = f'''<div class="dropdown-bar"><label>Start date (inclusive):
-      <input type="date" id="jpm-perf-start" min="{payload['minimum']}" max="{payload['maximum']}" value="{payload['default']}"></label>
-      <label>Agency: <select id="jpm-perf-agency"><option>FN</option><option>G2</option></select></label></div>
+      <input type="date" id="jpm-perf-start" min="{payload['minimum']}" max="{payload['maximum']}" value="{payload['default']}"></label></div>
       <p class="view-subtitle">Cumulative JPM hedged daily performance in ticks (32nds), not raw price change or dollar P&amp;L.
       Includes the selected start date's daily performance. Available from January 1 of the latest data year.
-      Missing observations are shown as gaps; cumulative values thereafter are unavailable rather than treating missing performance as zero.</p>
+      Missing observations are shown as gaps; cumulative values thereafter are unavailable rather than treating missing performance as zero.
+      FN and G2 are plotted together: FN solid, G2 dashed, same color per coupon across agencies.
+      Click legend items to compare specific coupons (e.g. G2 2.5 vs FN 2.5).</p>
       <div class="chart" id="jpm-perf-chart"></div><p id="jpm-perf-status"></p>
       <script type="application/json" id="jpm-perf-data">{encoded}</script>'''
     builder.add_html("JPM Coupon Cumulative Performance — Select Start Date", "Performance", body)
@@ -88,18 +89,23 @@ def add_rolling(builder, basis, table_formatter):
 JS = r'''
 const jpmDataNode=document.getElementById('jpm-perf-data');
 if(jpmDataNode){
- const source=JSON.parse(jpmDataNode.textContent),start=document.getElementById('jpm-perf-start'),agency=document.getElementById('jpm-perf-agency');
+ const source=JSON.parse(jpmDataNode.textContent),start=document.getElementById('jpm-perf-start');
+ const COUPON_COLORS={'2':'#1f77b4','2.5':'#ff7f0e','3':'#2ca02c','3.5':'#d62728','4':'#9467bd','4.5':'#8c564b','5':'#e377c2','5.5':'#7f7f7f','6':'#bcbd22','6.5':'#17becf'};
+ function couponColor(cpn){return COUPON_COLORS[cpn]||'#333';}
  function updateJpmPerformance(){
   if(!start.value||start.value<source.minimum||start.value>source.maximum){document.getElementById('jpm-perf-status').textContent='Choose a date within the available year.';return;}
   const first=source.dates.findIndex(d=>d>=start.value),dates=first<0?[]:source.dates.slice(first),traces=[];
-  Object.entries(source.series).filter(([name])=>name.startsWith(agency.value+' ')).forEach(([name,values])=>{
+  Object.entries(source.series).forEach(([name,values],idx)=>{
    let total=0,complete=true;
    const y=(first<0?[]:values.slice(first)).map(v=>{if(v===null)complete=false;if(!complete)return null;total+=v;return total;});
-   traces.push({x:dates,y,name,type:'scatter',mode:'lines',connectgaps:false,hovertemplate:'%{x}<br>'+name+': %{y:.2f} ticks<extra></extra>'});
+   const coupon=name.split(' ')[1];
+   traces.push({x:dates,y,name,type:'scatter',mode:'lines',connectgaps:false,
+    line:{color:couponColor(coupon),dash:name.startsWith('G2')?'dash':'solid',width:name.startsWith('G2')?1.4:1.6},
+    hovertemplate:'%{x}<br>'+name+': %{y:.2f} ticks<extra></extra>'});
   });
-  Plotly.react('jpm-perf-chart',traces,{template:'plotly_white',height:600,title:agency.value+' cumulative JPM performance from '+start.value,yaxis:{title:'Cumulative performance (ticks / 32nds)',zeroline:true},xaxis:{title:'Date'},hovermode:'x unified'},{responsive:true,displaylogo:false});
+  Plotly.react('jpm-perf-chart',traces,{template:'plotly_white',height:600,title:'FN & G2 cumulative JPM performance from '+start.value,yaxis:{title:'Cumulative performance (ticks / 32nds)',zeroline:true},xaxis:{title:'Date'},hovermode:'x unified',legend:{x:1.02,y:1,xanchor:'left',yanchor:'top'},margin:{r:180}},{responsive:true,displaylogo:false});
   document.getElementById('jpm-perf-status').textContent=dates.length?'First included observation: '+dates[0]+' | Latest: '+source.maximum:'No observations in selected range.';
  }
- start.addEventListener('change',updateJpmPerformance);agency.addEventListener('change',updateJpmPerformance);updateJpmPerformance();
+ start.addEventListener('change',updateJpmPerformance);updateJpmPerformance();
 }
 '''
