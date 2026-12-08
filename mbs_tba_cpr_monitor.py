@@ -280,8 +280,30 @@ def _apply_layout(fig: go.Figure, title: str, height: int = 560, subtitle: Optio
     return fig
 
 
-def cpr_levels_fig(cpr: pd.DataFrame) -> go.Figure:
+def _add_ct10_trace(fig: go.Figure, ust10y: Optional[pd.Series]) -> None:
+    """UST 10Y (CT10) on a secondary right y-axis, light gray, behind CPR lines.
+
+    Inserted as the first trace so the CPR lines draw on top.
+    """
+    if ust10y is None or ust10y.dropna().empty:
+        return
+    s = ust10y.dropna()
+    fig.add_trace(go.Scatter(
+        x=_xs(s.index), y=_ys(s), mode="lines",
+        name=f"CT10: {float(s.iloc[-1]):.2f}%",
+        line=dict(color="#cbd5e1", width=1.0),
+        yaxis="y2", connectgaps=False,
+        hovertemplate="%{x|%Y-%m-%d}<br>CT10: %{y:.2f}%<extra></extra>",
+    ))
+    fig.update_layout(
+        yaxis2=dict(title="CT10 (%)", overlaying="y", side="right",
+                    showgrid=False, zeroline=False)
+    )
+
+
+def cpr_levels_fig(cpr: pd.DataFrame, ust10y: Optional[pd.Series] = None) -> go.Figure:
     fig = go.Figure()
+    _add_ct10_trace(fig, ust10y)
     coupons = sorted({str(c).split()[1] for c in cpr.columns}, key=float)
     for cpn in coupons:
         color = COUPON_COLORS.get(cpn, "#333333")
@@ -304,16 +326,17 @@ def cpr_levels_fig(cpr: pd.DataFrame) -> go.Figure:
         subtitle=f"Citi {TBA_CPR_SHEET} sheet; same color = same coupon; "
                  "click legend entries to toggle individual series.",
     )
-    fig.update_layout(legend=dict(x=1.02, y=1, xanchor="left", yanchor="top"),
-                      margin=dict(r=180))
-    fig.update_yaxes(title_text="1M CPR")
+    fig.update_layout(legend=dict(x=1.12, y=1, xanchor="left", yanchor="top"),
+                      margin=dict(r=290))
+    fig.update_layout(yaxis_title_text="1M CPR")
     fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.07))
     return fig
 
 
-def cpr_spread_fig(cpr: pd.DataFrame) -> go.Figure:
+def cpr_spread_fig(cpr: pd.DataFrame, ust10y: Optional[pd.Series] = None) -> go.Figure:
     """G2 - FN 1M CPR spread per coupon, aligned dates, NaN gaps preserved."""
     fig = go.Figure()
+    _add_ct10_trace(fig, ust10y)
     coupons = sorted({str(c).split()[1] for c in cpr.columns}, key=float)
     for cpn in coupons:
         fn_col, g2_col = f"FN {cpn}", f"G2 {cpn}"
@@ -334,9 +357,9 @@ def cpr_spread_fig(cpr: pd.DataFrame) -> go.Figure:
         subtitle=f"Citi {TBA_CPR_SHEET} sheet; one line per coupon; "
                  "positive = G2 prepaying faster than FN.",
     )
-    fig.update_layout(legend=dict(x=1.02, y=1, xanchor="left", yanchor="top"),
-                      margin=dict(r=180))
-    fig.update_yaxes(title_text="CPR spread (G2 - FN)")
+    fig.update_layout(legend=dict(x=1.12, y=1, xanchor="left", yanchor="top"),
+                      margin=dict(r=290))
+    fig.update_layout(yaxis_title_text="CPR spread (G2 - FN)")
     fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.07))
     return fig
 
@@ -469,6 +492,7 @@ def _default_report_path() -> Path:
 def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
     cpr = load_tba_1m_cpr(CITI_FNAME)
     px_diffs = load_price_diffs()
+    ust10y = rv.load_ust_yield_vol_data(rv.FNAME)["10y"]
 
     results = {}
     for coupon in COUPONS:
@@ -496,9 +520,9 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
         'G2-FN spread: one line per coupon, G2 1M CPR minus FN 1M CPR. '
         'Legend on the right toggles individual series. Missing prints are shown as gaps.</p>'
         + levels_tabs
-        + '<div class="cpr-view" id="cpr-view-levels">' + fb.fig_block(cpr_levels_fig(cpr)) + "</div>"
+        + '<div class="cpr-view" id="cpr-view-levels">' + fb.fig_block(cpr_levels_fig(cpr, ust10y)) + "</div>"
         + '<div class="cpr-view" id="cpr-view-spread" style="display:none">'
-        + fb.fig_block(cpr_spread_fig(cpr)) + "</div>"
+        + fb.fig_block(cpr_spread_fig(cpr, ust10y)) + "</div>"
         + "</div></div>"
     )
 
