@@ -493,8 +493,12 @@ def main():
     temporary.write_text(document, encoding="utf-8")
     temporary.replace(path)
     print(f"QuantLib curve dates: {audit['priced']} priced, {audit['extended']} extended, {audit['reused']} reused")
-    print(result[0].to_string(index=False, float_format="{:.2f}".format))
-    print(rolling[0].to_string(index=False, float_format="{:.2f}".format))
+    for frame in (result[0], rolling[0]):
+        text = frame.to_string(index=False, float_format="{:.2f}".format)
+        try:
+            print(text)
+        except UnicodeEncodeError:
+            print(text.encode("ascii", "replace").decode("ascii"))
     print(path)
 
 

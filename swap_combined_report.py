@@ -54,6 +54,7 @@ def refresh_reports() -> None:
         (['estr_microstructure_monitor.py'], True),
         (['euribor_basis_html_report.py'], True),
         (['swaption_skew_report.py', '--format', 'interactive'], True),
+        (['eur_tenor_basis_fair_value.py'], False),
     ]
     for args, required in jobs:
         print(f'Refreshing {args[0]}...', flush=True)
@@ -102,6 +103,8 @@ def report_sources() -> list[tuple[str, str, Path]]:
          lambda: latest_report(ROOT / 'euribor_basis_output', 'Basis_Report_????????.html')),
         ('swaptions', 'Swaption vol & skew',
          lambda: latest_report(ROOT / 'swaption_skew_output', 'Swaption_Skew_Report_Interactive_????????.html')),
+        ('eur-tenor-basis', 'EUR tenor basis fair value',
+         lambda: latest_report(ROOT / 'eur_tenor_basis_fair_value_output', 'EUR_Tenor_Basis_Fair_Value_????????.html')),
     ]
     sources = []
     for key, title, locate in candidates:

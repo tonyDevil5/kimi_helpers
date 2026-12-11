@@ -39,6 +39,8 @@ def refresh_reports(backtest_root: Path) -> None:
         (ROOT, ['bund_fair_value_report.py']),
         (ROOT, ['ust_technical_monitor.py']),
         (ROOT, ['swap_spread_report.py']),
+        (ROOT, ['ust_swap_spread_fair_value.py']),
+        (ROOT, ['bund_swap_spread_monitor.py']),
         (backtest_root, ['strategy_example/ust10y_cta_comparison.py', '--update']),
     ]
     for cwd, args in jobs:
@@ -200,6 +202,8 @@ def main():
         ('technical', 'Technical & DM gov bonds', latest_report(ROOT/'ust_technical_output', 'UST_Technical_Monitor_????????.html')),
         ('momentum', 'Momentum & walk-forward', args.backtest_root/'strategy_example'/'ust10y_momentum_output'/'ust10y_cta_strategy_comparison.html'),
         ('swap-spreads', 'Swap spreads', latest_report(ROOT/'swap_spread_output', 'SwapSpread_Report_????????.html')),
+        ('ust-spread-fv', 'UST swap spread fair value', latest_report(ROOT/'ust_swap_spread_fair_value_output', 'UST_Swap_Spread_Fair_Value_????????.html')),
+        ('bund-spread-fv', 'Bund swap spread fair value', latest_report(ROOT/'bund_swap_spread_output', 'German_Swap_Spread_Fair_Value_????????.html')),
     ]
     build_report(sources, args.output)
 

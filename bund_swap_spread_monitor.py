@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="replace")
+
 import argparse
 from datetime import datetime
 from html import escape
