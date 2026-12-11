@@ -990,13 +990,9 @@ def _fig_historical_cpn_fly(
         fig.update_xaxes(title_text=ref_col, row=2, col=c)
         fig.update_yaxes(title_text=f"{label} (32nds)", row=2, col=c)
 
-    _add_annotation(
-        fig,
-        f"Latest: {latest_val:.2f}\nMax: {hist_max:.2f}\nMin: {hist_min:.2f}",
-        "x", "y", x=0.98, y=0.98, align="right", valign="top", fontsize=10,
-        bgcolor="wheat",
-    )
-    _apply_layout(fig, f"Historical {label}", height=860)
+    _apply_layout(fig, f"Historical {label}", height=860,
+                  subtitle=f"Latest: {latest_val:.2f}  |  Max: {hist_max:.2f}  |  Min: {hist_min:.2f}")
+    fig.update_layout(margin=dict(l=60, r=40, t=150, b=50))
     return fig
 
 
