@@ -144,12 +144,18 @@ def run_cpr_regression(
         beta_series = pd.Series(np.nan, index=dates)
         mdl = pd.Series(np.nan, index=dates)
         resid = pd.Series(np.nan, index=dates)
+        r2_latest = np.nan
         for end in range(w, len(df) + 1):
             X = np.column_stack([np.ones(w), x[end - w:end]])
-            coef, *_ = np.linalg.lstsq(X, y[end - w:end], rcond=None)
+            y_win = y[end - w:end]
+            coef, *_ = np.linalg.lstsq(X, y_win, rcond=None)
             beta_series.iloc[end - 1] = coef[1]
             mdl.iloc[end - 1] = coef[0] + coef[1] * x[end - 1]
             resid.iloc[end - 1] = y[end - 1] - mdl.iloc[end - 1]
+            if end == len(df):
+                ssr = float(((y_win - X @ coef) ** 2).sum())
+                sst = float(((y_win - y_win.mean()) ** 2).sum())
+                r2_latest = 1 - ssr / sst if sst > 1e-12 else np.nan
         betas[w] = beta_series
         resid = resid.dropna()
         resid_series[w] = resid
@@ -158,6 +164,7 @@ def run_cpr_regression(
         fits[w] = dict(
             mdl_latest=float(mdl.iloc[-1]),
             resid_latest=float(resid.iloc[-1]),
+            r2_latest=r2_latest,
             resid_z=(
                 (float(resid.iloc[-1]) - float(tail.mean())) / resid_std
                 if len(tail) >= 30 and resid_std > 1e-10 else np.nan
@@ -188,6 +195,7 @@ def build_summary(results: Dict[float, Dict], window: int) -> pd.DataFrame:
             resid_32nds=fit["resid_latest"],
             resid_z_250d=fit["resid_z"],
             beta=r["latest_beta"][window],
+            r2=fit["r2_latest"],
             cpr_diff_latest=r["cpr_diff_latest"],
             obs=len(r["df"]),
         ))
