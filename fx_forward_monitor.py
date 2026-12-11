@@ -413,6 +413,9 @@ _CN_EXTRA_HOLIDAYS = {
 _HK_EXTRA_HOLIDAYS = {
     # 2027 Chung Yeung Festival (observed) - not yet in QuantLib's HKEx calendar
     (2027, 10, 8),
+    # 2027 Mid-Autumn Festival (Sep 15) and the day after (Sep 16)
+    (2027, 9, 15),
+    (2027, 9, 16),
 }
 _EXTRA_HOLIDAYS = {"CN": _CN_EXTRA_HOLIDAYS, "HK": _HK_EXTRA_HOLIDAYS}
 
