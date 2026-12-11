@@ -1,10 +1,12 @@
 """Interactive HTML report: month-end seasonality of MBS coupon performance.
 
 For each FN/G2 coupon (2.0-6.5), takes every month-end in the sample (last
-trading day of each calendar month) and extracts the window of -15 to +15
-TRADING days around it.  Daily JPM DataQuery performance (32nds) is converted
-into a cumulative path starting at 0 on day -15.  Month-ends whose full window
-runs past the data edge (or has missing perf within the window) are skipped.
+CALENDAR day of each month, e.g. Nov 30) and extracts the window of -15 to +15
+CALENDAR days around it.  Daily JPM DataQuery performance (32nds) is converted
+into a cumulative path starting at 0 on day -15; dates with no JPM print
+(weekends, holidays, gaps) contribute 0, so the cumulative line is flat on
+those days.  Month-ends whose full calendar window runs past the data edge are
+skipped.
 
 Paths are aggregated (a) across all month-ends and (b) by calendar month, with
 average and median cumulative paths.  Output is a single self-contained Plotly
@@ -37,7 +39,7 @@ REPORT_TITLE = "MBS Month-End Performance Seasonality"
 OUTPUT_DIR = Path(__file__).parent / "mbs_month_end_output"
 
 AGENCIES = rv.COUPON_BASIS_AGENCIES          # ["FN", "G2"]
-WINDOW = 15                                 # trading days each side of month-end
+WINDOW = 15                                 # calendar days each side of month-end
 OFFSETS = list(range(-WINDOW, WINDOW + 1))
 KEY_OFFSETS = [-5, 0, 5, 10]                # offsets shown in summary table
 MIN_OBS = 250                               # minimum history for a coupon
@@ -70,36 +72,34 @@ def perf_structures(df: pd.DataFrame) -> List[str]:
     return sorted(cols, key=rv.coupon_sort_key)
 
 
-def month_end_positions(index: pd.DatetimeIndex) -> List[Tuple[int, pd.Timestamp]]:
-    """(position, date) of the last trading day of each calendar month."""
-    pos = []
-    months = pd.Series(index.to_period("M"), index=index)
-    for period in months.unique():
-        month_idx = months[months == period].index
-        pos.append((len(month_idx) - 1 + index.get_loc(month_idx[0]), month_idx[-1]))
-    return sorted(pos)
-
-
 # ---------------------------------------------------------------------------
 # Window extraction / aggregation
 # ---------------------------------------------------------------------------
+def month_end_anchors(index: pd.DatetimeIndex) -> List[pd.Timestamp]:
+    """Calendar month-end dates (last calendar day) covered by the data range."""
+    periods = pd.period_range(index[0].to_period("M"), index[-1].to_period("M"), freq="M")
+    return [pd.Timestamp(p.year, p.month, 1) + pd.offsets.MonthEnd(0) for p in periods]
+
+
 def extract_windows(df: pd.DataFrame, col: str) -> List[Tuple[pd.Timestamp, np.ndarray]]:
-    """Cumulative perf paths around each month-end; incomplete windows skipped."""
+    """Cumulative perf paths around each calendar month-end.
+
+    Offsets are calendar days -15..+15 around the last calendar day of the
+    month; dates without a JPM print contribute 0 (flat cumulative line).
+    Month-ends whose full calendar window runs past the data edge are skipped.
+    """
     series = df[col]
-    positions = month_end_positions(series.dropna().index)
+    first, last = series.index[0], series.index[-1]
     windows = []
-    values = series.values
-    index = series.index
-    for pos, me_date in positions:
-        # map the month-end date to its position in the full series index
-        i = index.get_loc(me_date)
-        if i - WINDOW < 0 or i + WINDOW >= len(index):
+    for anchor in month_end_anchors(series.index):
+        win_start = anchor - pd.Timedelta(days=WINDOW)
+        win_end = anchor + pd.Timedelta(days=WINDOW)
+        if win_start < first or win_end > last:
             continue
-        chunk = values[i - WINDOW:i + WINDOW + 1]
-        if np.isnan(chunk).any():
-            continue
-        path = np.concatenate([[0.0], np.cumsum(chunk[1:])])
-        windows.append((me_date, path))
+        idx = pd.date_range(win_start, win_end, freq="D")
+        vals = series.reindex(idx).fillna(0.0).values
+        path = np.concatenate([[0.0], np.cumsum(vals[1:])])
+        windows.append((anchor, path))
     return windows
 
 
@@ -165,7 +165,7 @@ def _apply_layout(fig: go.Figure, title: str, height: int = 560, subtitle: Optio
 
 
 def _xaxis(fig: go.Figure) -> None:
-    fig.update_xaxes(title="Trading days relative to month-end", dtick=5,
+    fig.update_xaxes(title="Calendar days relative to month-end", dtick=5,
                      zeroline=True, zerolinecolor="#94a3b8")
     fig.update_yaxes(title="Cumulative perf (32nds)", zeroline=True, zerolinecolor="#94a3b8")
 
@@ -192,7 +192,55 @@ def all_months_fig(name: str, stats) -> go.Figure:
     return fig
 
 
-def by_month_fig(name: str, stats) -> go.Figure:
+def episode_overlays(df: pd.DataFrame, col: str):
+    """Latest occurred month-end episode path and the in-progress current episode.
+
+    Returns (completed, in_progress) where each is (label, offsets, path) or None.
+    Offsets are calendar days around the calendar month-end date (last calendar
+    day of the month); dates without a JPM print contribute 0 (flat line).
+    "Completed" = most recent calendar month-end whose date has passed; its right
+    tail is truncated at the latest data date when the full +15 window is not
+    available yet (left-incomplete windows are skipped).  The in-progress episode
+    is anchored to the next calendar month-end, so it only covers the
+    pre-month-end part of the window; skipped gracefully when it has not started.
+    """
+    series = df[col]
+    clean = series.dropna()
+    last_date = clean.index[-1]
+    first_date = series.index[0]
+
+    def _path(anchor: pd.Timestamp, end: pd.Timestamp):
+        start = anchor - pd.Timedelta(days=WINDOW)
+        idx = pd.date_range(start, end, freq="D")
+        vals = series.reindex(idx).fillna(0.0).values
+        offs = [(d - anchor).days for d in idx]
+        path = [0.0] + list(np.cumsum(vals[1:]))
+        return offs, [float(v) for v in path]
+
+    # Completed: most recent calendar month-end <= latest data date.
+    anchor = pd.Timestamp(last_date.year, last_date.month, 1) + pd.offsets.MonthEnd(0)
+    if anchor > last_date:
+        anchor = anchor - pd.offsets.MonthEnd(1)
+    completed = None
+    if anchor - pd.Timedelta(days=WINDOW) >= first_date:
+        end = min(anchor + pd.Timedelta(days=WINDOW), last_date)
+        offs, path = _path(anchor, end)
+        completed = (f"{calendar.month_abbr[anchor.month]} {anchor.year} (actual)", offs, path)
+
+    # In progress: next calendar month-end after the latest data date.
+    inprog_anchor = pd.Timestamp(last_date.year, last_date.month, 1) + pd.offsets.MonthEnd(0)
+    if inprog_anchor <= last_date:
+        inprog_anchor = inprog_anchor + pd.offsets.MonthEnd(1)
+    inprog = None
+    if inprog_anchor - pd.Timedelta(days=WINDOW) <= last_date:
+        offs, path = _path(inprog_anchor, last_date)
+        if len(offs) >= 2:
+            inprog = (f"{calendar.month_abbr[inprog_anchor.month]} {inprog_anchor.year} (in progress)",
+                      offs, path)
+    return completed, inprog
+
+
+def by_month_fig(name: str, stats, completed=None, inprog=None) -> go.Figure:
     _, by_month = stats
     x = OFFSETS
     fig = go.Figure()
@@ -203,6 +251,16 @@ def by_month_fig(name: str, stats) -> go.Figure:
             x=x, y=st["mean"], mode="lines",
             name=f"{calendar.month_abbr[month]} (n={st['n']})",
             line=dict(color=_MONTH_COLORS[month - 1], width=1.6)))
+    if completed is not None:
+        label, offs, path = completed
+        fig.add_trace(go.Scatter(x=offs, y=path, mode="lines+markers", name=label,
+                                 line=dict(color="#111827", width=2.2, dash="dash"),
+                                 marker=dict(size=5)))
+    if inprog is not None:
+        label, offs, path = inprog
+        fig.add_trace(go.Scatter(x=offs, y=path, mode="lines+markers", name=label,
+                                 line=dict(color="#e11d48", width=2.2, dash="dashdot"),
+                                 marker=dict(size=5)))
     # Dropdown 1: "All months" or a single calendar month
     month_buttons = []
     for i, label in enumerate(["All months"] + [calendar.month_name[m] for m in months]):
@@ -211,12 +269,14 @@ def by_month_fig(name: str, stats) -> go.Figure:
         else:
             active = [j == i - 1 for j in range(len(months))]
         month_buttons.append(dict(label=label, method="update", args=[{"visible": active}]))
-    # Dropdown 2: Mean / Median stat toggle (restyles y of the same traces)
+    # Dropdown 2: Mean / Median stat toggle (restyles y of the month traces only)
     stat_buttons = [
         dict(label="Mean", method="restyle",
-             args=[{"y": [[float(v) for v in by_month[m]["mean"]] for m in months]}]),
+             args=[{"y": [[float(v) for v in by_month[m]["mean"]] for m in months]},
+                   list(range(len(months)))]),
         dict(label="Median", method="restyle",
-             args=[{"y": [[float(v) for v in by_month[m]["median"]] for m in months]}]),
+             args=[{"y": [[float(v) for v in by_month[m]["median"]] for m in months]},
+                   list(range(len(months)))]),
     ]
     fig.update_layout(updatemenus=[
         dict(buttons=stat_buttons, direction="down", x=1.0, xanchor="right",
@@ -228,7 +288,9 @@ def by_month_fig(name: str, stats) -> go.Figure:
     ])
     _apply_layout(fig, f"{name} cumulative path around month-end by calendar month",
                   subtitle="Mean or median cumulative JPM perf from day -15 for all month-ends in "
-                           "each calendar month. Dropdowns: switch stat (right) or isolate a month.")
+                           "each calendar month; dashed = latest completed episode, dash-dot = "
+                           "current episode in progress (legend-clickable). "
+                           "Dropdowns: switch stat (right) or isolate a month.")
     _xaxis(fig)
     return fig
 
@@ -415,11 +477,13 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
         raise ValueError("No coupon perf series with sufficient history.")
 
     results: Dict[str, tuple] = {}
+    overlays: Dict[str, tuple] = {}
     for col in structures:
         windows = extract_windows(df, col)
         agg = aggregate_paths(windows)
         if agg is not None:
             results[col] = agg
+            overlays[col] = episode_overlays(df, col)
     structures = [c for c in structures if c in results]
     summary = build_summary(structures, results)
     fb = _FigBuilder()
@@ -427,8 +491,9 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
     table_panel = (
         '<div class="panel"><h2>Per-coupon summary around month-end</h2><div class="body">'
         f'<p class="subtitle">Cumulative daily JPM perf (32nds) from day -{WINDOW} around every '
-        "month-end (last trading day of each calendar month); incomplete windows skipped. "
-        "avg/med@k = cumulative perf at offset k trading days; avg_swing = max-min of the "
+        "month-end (last calendar day of each month); dates with no JPM print count as 0; "
+        "windows running past the data edge are skipped. "
+        "avg/med@k = cumulative perf at calendar-day offset k; avg_swing = max-min of the "
         "average path; d-15→0 = pre-month-end drift; d0→+15 = post-month-end drift. "
         "Click headers to sort.</p>"
         + _summary_table_html(summary) + "</div></div>"
@@ -454,7 +519,9 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
         f'<select class="dd-select" id="sel-month">{options}</select></label></div>'
     ]
     for i, col in enumerate(structures):
-        month_parts.append(fb.fig_block(by_month_fig(col.replace(" Perf", ""), results[col]),
+        completed, inprog = overlays[col]
+        month_parts.append(fb.fig_block(by_month_fig(col.replace(" Perf", ""), results[col],
+                                                     completed=completed, inprog=inprog),
                                         hidden=i != 0, select="sel-month", value=i))
     month_parts.append("</div></div>")
 
@@ -481,7 +548,7 @@ def build_report(output: Optional[Path] = None) -> Tuple[Path, pd.DataFrame]:
 </head>
 <body>
 <header><h1>{html.escape(REPORT_TITLE)}</h1>
-<p class="meta">Latest data {latest} · {len(structures)} coupon series · window ±{WINDOW} trading days · {n_windows} month-ends per coupon</p></header>
+<p class="meta">Latest data {latest} · {len(structures)} coupon series · window ±{WINDOW} calendar days · {n_windows} month-ends per coupon</p></header>
 <main>
 {table_panel}
 {''.join(avg_parts)}
