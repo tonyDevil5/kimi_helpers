@@ -54,6 +54,7 @@ Thumbs.db
 /sofr_forward_output/
 /eur_forward_basis_output/
 /sofr_butterfly_output/
+/sofr_swap_monitor_output/
 /ty_option_fly_arb_output/
 /mbs_origination_output/
 

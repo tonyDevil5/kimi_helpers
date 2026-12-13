@@ -22,6 +22,15 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = ROOT / 'swap_combined_output' / 'Swap_Combined_Report.html'
 PLOTLY_SCRIPT = re.compile(r'<script\b[^>]*>(.*?)</script\s*>', re.I | re.S)
 PLOTLY_SLOT = '<!-- SWAP_COMBINED_PLOTLY_LIBRARY -->'
+FORWARD_SWAP_GROUP = 'forward-swaps'
+FORWARD_SWAP_MARKETS = (
+    ('sofr', 'SOFR', 'SOFR'),
+    ('estr', '€STR', 'ESTR'),
+    ('eur3m', 'Euribor 3M', 'EURIBOR_3M'),
+    ('eur6m', 'Euribor 6M', 'EURIBOR_6M'),
+    ('tonar', 'TONAR', 'TONAR'),
+    ('sonia', 'SONIA', 'SONIA'),
+)
 
 
 def latest_report(folder: Path, pattern: str) -> Path:
@@ -47,6 +56,8 @@ def refresh_reports() -> None:
     jobs = [
         # Persistent history rolls nonbusiness valuation dates back automatically.
         (['sofr_forward_curve.py', '--history'], True),
+        *((['sofr_swap_monitor.py', '--market', market], False)
+          for market, _, _ in FORWARD_SWAP_MARKETS),
         (['sofr_butterfly_monitor.py'], True),
         (['euribor_forward_ccp_basis.py', '--history'], False),
         (['eur_forward_basis_monitor.py'], True),
@@ -57,12 +68,13 @@ def refresh_reports() -> None:
         (['eur_tenor_basis_fair_value.py'], False),
     ]
     for args, required in jobs:
-        print(f'Refreshing {args[0]}...', flush=True)
+        job = ' '.join(args)
+        print(f'Refreshing {job}...', flush=True)
         result = subprocess.run([sys.executable, '-u', *args], cwd=ROOT)
         if result.returncode != 0:
             if required:
-                raise RuntimeError(f'{args[0]} failed with exit code {result.returncode}')
-            print(f'WARNING: {args[0]} failed (exit {result.returncode}); '
+                raise RuntimeError(f'{job} failed with exit code {result.returncode}')
+            print(f'WARNING: {job} failed (exit {result.returncode}); '
                   f'packaging existing output instead.', flush=True)
 
 
@@ -87,10 +99,20 @@ def merged_eur_report() -> Path:
     return output
 
 
+def forward_swap_report(market: str, prefix: str) -> Path:
+    folder = ROOT / 'sofr_swap_monitor_output'
+    if market != 'sofr':
+        folder = folder / market
+    return latest_report(folder, f'{prefix}_Swap_Monitor.html')
+
+
 def report_sources() -> list[tuple[str, str, Path]]:
     candidates = [
         ('sofr-forward', 'LCH/CME fwd basis',
          lambda: latest_sofr_forward(ROOT / 'sofr_forward_output')),
+        *((f'{FORWARD_SWAP_GROUP}-{market}', title,
+           lambda market=market, prefix=prefix: forward_swap_report(market, prefix))
+          for market, title, prefix in FORWARD_SWAP_MARKETS),
         ('euribor-forward-ccp', 'Eurex/LCH Euribor fwd basis',
          lambda: latest_sofr_forward(ROOT / 'euribor_forward_ccp_output')),
         ('sofr-butterfly', 'SOFR butterfly',
@@ -161,9 +183,23 @@ def build_report(sources: list[tuple[str, str, Path]], output: Path = DEFAULT_OU
     payload = prepare_documents(sources)
     payload['title'] = title
     generated = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M China time')
-    buttons = ''.join(f'<a class="nav-link" role="tab" id="tab-{d["id"]}" '
-        f'aria-controls="panel-{d["id"]}" aria-selected="false" href="#{d["id"]}">'
-        f'{html.escape(d["title"])}</a>' for d in payload['documents'])
+    def tab(key, label, panel_id):
+        return (f'<a class="nav-link" role="tab" id="tab-{key}" aria-controls="panel-{panel_id}" '
+                f'aria-selected="false" href="#{key}">{html.escape(label)}</a>')
+
+    primary_tabs, market_tabs = [], []
+    for doc in payload['documents']:
+        key = doc['id']
+        if key.startswith(f'{FORWARD_SWAP_GROUP}-'):
+            if not market_tabs:
+                primary_tabs.append(tab(FORWARD_SWAP_GROUP, 'Forward swap curves', key))
+            market_tabs.append(tab(key, doc['title'], key))
+            doc['group'] = FORWARD_SWAP_GROUP
+        else:
+            primary_tabs.append(tab(key, doc['title'], key))
+    buttons = ''.join(primary_tabs)
+    market_nav = ('<nav class="market-tabs" role="tablist" aria-label="Forward swap markets" hidden>'
+                  + ''.join(market_tabs) + '</nav>') if market_tabs else ''
     panels = ''.join(f'<section class="report-panel" role="tabpanel" id="panel-{d["id"]}" '
         f'aria-labelledby="tab-{d["id"]}" hidden><iframe title="{html.escape(d["title"])}" '
         f'id="frame-{d["id"]}"></iframe></section>' for d in payload['documents'])
@@ -173,11 +209,13 @@ def build_report(sources: list[tuple[str, str, Path]], output: Path = DEFAULT_OU
 *{box-sizing:border-box}html,body{height:100%;margin:0}body{font:14px Arial,sans-serif;color:#183247;background:#eef3f7;display:flex;flex-direction:column}
 header{flex:none;background:#12344d;color:white;padding:15px 22px 0;box-shadow:0 2px 8px #0002}h1{font-size:22px;margin:0 0 5px}.meta{color:#c7d7e3;font-size:12px;margin:0 0 12px}
 nav{display:flex;gap:8px;flex-wrap:wrap}.nav-link{padding:12px 18px;text-decoration:none;color:#e3edf5;border-radius:7px 7px 0 0;font-weight:bold;background:#ffffff13}.nav-link:hover,.nav-link:focus-visible{background:#ffffff30}.nav-link[aria-selected=true]{color:#12344d;background:#fff}
+.market-tabs{flex:none;background:#fff;padding:8px 22px;border-bottom:1px solid #d6e1e8}.market-tabs[hidden]{display:none}.market-tabs .nav-link{padding:6px 12px;border-radius:5px;color:#12344d;background:#edf3f7}.market-tabs .nav-link[aria-selected=true]{color:#fff;background:#12344d}
 .status-bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:15px;padding:9px 22px;background:white;border-bottom:1px solid #d6e1e8;color:#526574;font-size:12px}#status{margin:0}.help{white-space:nowrap}main{flex:1;min-height:0}.report-panel{height:100%}.report-panel[hidden]{display:none}iframe{border:0;width:100%;height:100%;display:block;background:white}
 @media(max-width:650px){header{padding:12px 10px 0}h1{font-size:18px}.nav-link{padding:10px;font-size:12px}.status-bar{padding:8px 10px}.help{display:none}}
 </style></head><body><header><h1>REPORT_TITLE</h1>
 <p class="meta">One interactive report · Packaged GENERATED · Source dates shown below; packaging does not refresh market data.</p>
 <nav role="tablist" aria-label="Report sections">BUTTONS</nav></header>
+MARKET_NAV
 <div class="status-bar"><p id="status" role="status" aria-live="polite">Loading report…</p><span class="help">Links can be bookmarked · Chart controls stay within each section</span></div>
 <main>PANELS</main><noscript>Enable JavaScript to view the interactive analyses.</noscript>
 <script type="application/json" id="report-data">PAYLOAD</script>
@@ -212,12 +250,17 @@ function showStatus(doc){
 }
 async function selectSection(){
   const requested=location.hash.slice(1);
-  const doc=DATA.documents.find(d=>d.id===requested)||DATA.documents[0];
+  const doc=DATA.documents.find(d=>d.id===requested)||DATA.documents.find(d=>d.group===requested)||DATA.documents[0];
   activeId=doc.id;
   document.querySelectorAll('.nav-link').forEach(link=>{
-    const selected=link.id==='tab-'+doc.id;
+    const current=link.id==='tab-'+doc.id;
+    const group=doc.group && link.id==='tab-'+doc.group;
+    const selected=current || Boolean(group);
     link.setAttribute('aria-selected',String(selected));link.tabIndex=selected?0:-1;
+    if(group)link.setAttribute('aria-controls','panel-'+doc.id);
   });
+  const markets=document.querySelector('.market-tabs');
+  if(markets)markets.hidden=!doc.group;
   DATA.documents.forEach(d=>{document.getElementById('panel-'+d.id).hidden=d.id!==doc.id;});
   document.title=doc.title+' | '+DATA.title;
   document.getElementById('status').textContent='Loading '+doc.title+'…';
@@ -235,18 +278,23 @@ async function selectSection(){
     if(activeId===doc.id)document.getElementById('status').textContent='Unable to load '+doc.title+': '+error.message;
   }
 }
-document.querySelector('nav').addEventListener('keydown',event=>{
-  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-  event.preventDefault();
-  const i=DATA.documents.findIndex(d=>d.id===activeId);
-  const n=DATA.documents.length;
-  const next=event.key==='Home'?0:event.key==='End'?n-1:(i+(event.key==='ArrowRight'?1:-1)+n)%n;
-  const doc=DATA.documents[next];location.hash=doc.id;document.getElementById('tab-'+doc.id).focus();
+document.querySelectorAll('nav[role="tablist"]').forEach(nav=>{
+  nav.addEventListener('keydown',event=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();
+    const links=Array.from(nav.querySelectorAll('.nav-link'));
+    const i=links.findIndex(link=>link===event.target);
+    const n=links.length;
+    const next=event.key==='Home'?0:event.key==='End'?n-1:(i+(event.key==='ArrowRight'?1:-1)+n)%n;
+    location.hash=links[next].hash;
+    links[next].focus();
+  });
 });
 window.addEventListener('hashchange',selectSection);
 selectSection();
 </script></body></html>'''
-    page = page.replace('REPORT_TITLE', html.escape(title)).replace('GENERATED', html.escape(generated)).replace('BUTTONS', buttons).replace('PANELS', panels)
+    page = (page.replace('REPORT_TITLE', html.escape(title)).replace('GENERATED', html.escape(generated))
+            .replace('BUTTONS', buttons).replace('MARKET_NAV', market_nav).replace('PANELS', panels))
     page = page.replace('PAYLOAD', json.dumps(payload, separators=(',', ':')).replace('</', '<\\/'))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(page, encoding='utf-8')

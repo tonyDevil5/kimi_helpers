@@ -98,7 +98,8 @@ def load_bloomberg(args):
                  lch_status="Quoted", basis_status="Quoted") for n, lch, basis in pairs]
 
 
-def build_curve(rows, venue, asof, basis_sign=1, settlement_days=2, payment_lag=2):
+def build_curve(rows, venue, asof, basis_sign=1, settlement_days=2, payment_lag=2,
+                *, curve_type=ql.PiecewiseLogLinearDiscount):
     ql.Settings.instance().evaluationDate = asof
     calendar = ql.UnitedStates(ql.UnitedStates.GovernmentBond)
     index = ql.Sofr()
@@ -113,7 +114,7 @@ def build_curve(rows, venue, asof, basis_sign=1, settlement_days=2, payment_lag=
             ql.QuoteHandle(ql.SimpleQuote(rate)), index,
             ql.YieldTermStructureHandle(), True, payment_lag,
             ql.ModifiedFollowing, ql.Annual, calendar, endOfMonth=False))
-    curve = ql.PiecewiseLogLinearDiscount(asof, helpers, ql.Actual365Fixed())
+    curve = curve_type(asof, helpers, ql.Actual365Fixed())
     curve.discount(curve.maxDate())  # Force the lazy bootstrap; no extrapolation.
     calibration = []
     for row, helper, rate in zip(rows, helpers, rates):
@@ -129,11 +130,20 @@ def build_curve(rows, venue, asof, basis_sign=1, settlement_days=2, payment_lag=
     return curve, calibration
 
 
-def forward_rate(curve, asof, start_years, length_years, settlement_days=2, payment_lag=2):
+def forward_start_date(calendar, spot, start_years):
+    months = start_years * 12
+    if months != int(months):
+        raise ValueError('Forward start must be in whole months')
+    period = ql.Period(int(months) // 12, ql.Years) if months % 12 == 0 else ql.Period(int(months), ql.Months)
+    return calendar.advance(spot, period, ql.ModifiedFollowing)
+
+
+def forward_rate(curve, asof, start_years, length_years, settlement_days=2, payment_lag=2,
+                 *, allow_extrapolation=False):
     ql.Settings.instance().evaluationDate = asof
     calendar = ql.UnitedStates(ql.UnitedStates.GovernmentBond)
     spot = calendar.advance(asof, settlement_days, ql.Days)
-    start = calendar.advance(spot, ql.Period(start_years, ql.Years), ql.ModifiedFollowing)
+    start = forward_start_date(calendar, spot, start_years)
     handle = ql.YieldTermStructureHandle(curve)
     swap = ql.MakeOIS(
         ql.Period(length_years, ql.Years), ql.Sofr(handle), 0.0,
@@ -143,7 +153,7 @@ def forward_rate(curve, asof, start_years, length_years, settlement_days=2, paym
         paymentAdjustmentConvention=ql.ModifiedFollowing,
         fixedLegDayCount=ql.Actual360(), telescopicValueDates=True)
     swap.setPricingEngine(ql.DiscountingSwapEngine(handle))
-    if max(cf.date() for cf in swap.overnightLeg()) > curve.maxDate():
+    if not allow_extrapolation and max(cf.date() for cf in swap.overnightLeg()) > curve.maxDate():
         raise ValueError("Forward payments extend beyond the curve")
     return swap.fairRate(), start.ISO(), swap.maturityDate().ISO()
 

@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forward Swap Monitor</title>
+<style>
+:root{color-scheme:light;--ink:#172d3e;--muted:#52687a;--line:#d8e2e9;--blue:#126486;--surface:#fff;--page:#edf2f5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.5 Inter,"Segoe UI",Arial,sans-serif}
+main{max-width:1500px;margin:auto;padding:24px clamp(12px,3vw,44px) 32px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.55rem,4vw,2.15rem);letter-spacing:-.035em;line-height:1.2}
+h2{font-size:1.05rem;line-height:1.3}
+.meta,.note{color:var(--muted);font-size:.88rem}
+.meta{margin-top:5px}
+.panel{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.wide{margin-bottom:14px}
+.table-scroll{overflow-x:auto;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right}
+caption{text-align:left;padding-bottom:5px;color:var(--muted);font-size:.82rem}
+th,td{border-bottom:1px solid #e8eef1;padding:0;white-space:nowrap}
+thead th{background:#f0f5f8;font-weight:650;color:#304e61;padding:6px 8px}
+th[scope=row]{padding:4px 9px;text-align:left}
+td button{display:block;width:100%;border:0;background:transparent;color:inherit;text-align:right;padding:5px 8px;font:inherit;cursor:pointer}
+td button:hover,td button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #1d6587}
+td button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #126486;outline-offset:2px}
+sup{color:#506078}
+.bar,.choices{display:flex;align-items:center;flex-wrap:wrap;gap:10px 15px}
+.bar{justify-content:space-between;margin-bottom:6px}
+label{font-size:.82rem;font-weight:650}
+select{border:1px solid #aebdc7;border-radius:5px;background:white;color:var(--ink);padding:5px 8px;margin-left:4px;font:inherit}
+a{color:#0f5b7b;text-underline-offset:3px}
+.market-nav{display:flex;flex-wrap:wrap;gap:6px 8px;margin-bottom:14px}
+.market-nav[hidden]{display:none}
+.market-nav a{display:inline-block;border:1px solid var(--line);border-radius:6px;background:white;padding:5px 11px;text-decoration:none}
+.market-nav a[aria-current=page]{background:#173e56;border-color:#173e56;color:white;font-weight:650}
+.chart{height:310px}
+#history-chart{height:360px}
+.reading{color:var(--muted);font-variant-numeric:tabular-nums}
+.method{max-width:1100px;margin-top:6px}
+#coverage{margin-bottom:10px}
+@media(max-width:1050px){.pair{grid-template-columns:minmax(0,1fr)}}
+</style>
+<script>/*__PLOTLY__*/</script>
+</head>
+<body>
+<main>
+<header>
+  <div><h1 id="title">Forward Swap Monitor</h1><p id="asof" class="meta"></p></div>
+  <a id="excel-link">Excel history</a>
+</header>
+<nav id="market-nav" class="market-nav" aria-label="Swap markets" hidden></nav>
+<p id="coverage" class="note" hidden></p>
+<div class="pair">
+  <section class="panel"><h2>Current par rates (%)</h2><div class="table-scroll" id="rates"></div></section>
+  <section class="panel"><h2>Five-year z-scores</h2><div class="table-scroll" id="zscores"></div></section>
+</div>
+<section class="panel wide">
+  <div class="bar"><h2>Swap rate history</h2><label>Structure<select id="structure"></select></label></div>
+  <p id="selected-rate" class="reading" aria-live="polite"></p>
+  <div id="history-chart" class="chart"></div>
+</section>
+<section class="panel wide">
+  <h2>Current curve spreads (bp)</h2>
+  <div class="table-scroll" id="curve-matrix"></div>
+  <h2 style="margin-top:16px">Curve spread z-scores (250D)</h2>
+  <div class="table-scroll" id="curve-z-matrix"></div>
+</section>
+<div class="pair">
+  <section class="panel">
+    <h2>Curve spread history</h2>
+    <div class="choices"><label>Leg A<select id="curve-a"></select></label><label>Leg B<select id="curve-b"></select></label></div>
+    <p id="curve-reading" class="reading" aria-live="polite"></p>
+    <div id="curve-chart" class="chart"></div>
+  </section>
+  <section class="panel">
+    <h2>Butterfly history</h2>
+    <div class="choices"><label>Wing A<select id="wing-a"></select></label><label>Belly<select id="belly"></select></label><label>Wing B<select id="wing-b"></select></label></div>
+    <p id="fly-reading" class="reading" aria-live="polite"></p>
+    <div id="fly-chart" class="chart"></div>
+  </section>
+</div>
+<p id="method" class="note method"></p>
+<p class="note method">† Forward start plus swap tenor exceeds the 20Y quote pillar. QuantLib extrapolates past that pillar, including any cash flows pushed past it by date adjustments.</p>
+<p class="note method">Rate z-scores use the displayed five-year history. Curve and fly z-scores use the latest 250 daily spread or fly values, including the latest close. All use sample standard deviation.</p>
+</main>
+<script>
+const data = /*__MARKET_DATA__*/;
+const byId = id => document.getElementById(id);
+const last = data.dates.length - 1;
+const picks = {
+  structure: "5Y5Y", "curve-a": "5Y2Y", "curve-b": "5Y10Y",
+  "wing-a": "5Y2Y", belly: "5Y5Y", "wing-b": "5Y10Y",
+};
+const name = index => data.labels[index];
+const extrapolated = index => {
+  const tenorCount = data.tenors.length;
+  return data.starts[Math.floor(index / tenorCount)] + data.tenors[index % tenorCount] > 20;
+};
+const selected = id => Number(byId(id).value);
+const positiveSign = value => (value > 0 ? "+" : "") + value.toFixed(2);
+const bp = value => positiveSign(value) + " bp";
+const curveBp = (a, b, i) => (data.series[b][i] - data.series[a][i]) * 100;
+const curveValues = (a, b) => data.dates.map((_, i) => curveBp(a, b, i));
+const zTint = value => value ? `background:rgba(${value < 0 ? "21,116,156" : "181,78,23"},${Math.min(Math.abs(value), 3) * .085})` : "";
+const curvePairs = [[1, 3], [2, 5], [3, 5], [2, 7], [5, 7], [2, 10], [5, 10], [7, 10], [10, 15], [10, 20]];
+const curvePairLabel = ([short, long]) => `${long}Y−${short}Y`;
+const hoverDate = "%{x|%d %b %Y}";
+const config = {responsive: true, displaylogo: false, modeBarButtonsToRemove: ["lasso2d", "select2d"]};
+
+document.title = data.market + " Forward Swap Monitor";
+byId("title").textContent = document.title;
+byId("excel-link").href = data.workbook;
+byId("method").textContent = `Bloomberg PX_LAST. Ticker families ${data.tickers}. Spot quote pillars 1–10Y, 15Y and 20Y. QuantLib PiecewiseLinearZero. ${data.convention}`;
+const nav = byId("market-nav");
+const standalone = window.parent === window;
+for (const market of standalone ? data.navigation : []) {
+  const link = document.createElement("a");
+  link.textContent = market.name;
+  link.href = market.href;
+  if (market.active) link.setAttribute("aria-current", "page");
+  nav.append(link);
+}
+nav.hidden = !standalone || data.navigation.length < 2;
+byId("asof").textContent = `${data.dates[last]} close · ${data.dates[0]} to ${data.dates[last]} · ${data.dates.length.toLocaleString()} daily curves`;
+const coverage = [];
+if (data.dates[last] < data.end) coverage.push(`Latest complete curve is ${data.dates[last]}. Requested through ${data.end}.`);
+if (data.missing) coverage.push(`${data.missing} business dates in the five-year window lack a complete priced curve.`);
+if (coverage.length) {
+  byId("coverage").textContent = coverage.join(" ");
+  byId("coverage").hidden = false;
+}
+
+for (const [id, defaultLabel] of Object.entries(picks)) {
+  const control = byId(id);
+  for (const [index, label] of data.labels.entries()) {
+    control.add(new Option(label + (extrapolated(index) ? " †" : ""), index));
+  }
+  control.value = data.labels.indexOf(defaultLabel);
+}
+
+function drawMatrix(id, isZ) {
+  const rows = data.startLabels.map((startLabel, row) => {
+    const cells = data.tenors.map((_, column) => {
+      const index = row * data.tenors.length + column;
+      const value = isZ ? data.z[index] : data.series[index][last];
+      const text = value === null ? "—" : isZ ? positiveSign(value) : value.toFixed(3);
+      const tint = isZ ? zTint(value) : "";
+      const mark = extrapolated(index) ? "<sup>†</sup>" : "";
+      return `<td style="${tint}"><button type="button" data-index="${index}" aria-pressed="false" aria-label="${name(index)} ${text}${mark ? " extrapolated" : ""}">${text}${mark}</button></td>`;
+    }).join("");
+    return `<tr><th scope="row">${startLabel}</th>${cells}</tr>`;
+  }).join("");
+  byId(id).innerHTML = `<table><caption>Spot shows Bloomberg par swap quotes. Columns are swap tenors.</caption><thead><tr><th scope="col">Start</th>${data.tenors.map(tenor => `<th scope="col">${tenor}Y</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+  byId(id).addEventListener("click", event => {
+    const button = event.target.closest("button[data-index]");
+    if (button) {
+      byId("structure").value = button.dataset.index;
+      drawHistory();
+    }
+  });
+}
+
+function drawCurveMatrix(id, isZ) {
+  const matrix = byId(id);
+  const headers = curvePairs.map(pair => `<th scope="col">${curvePairLabel(pair)}</th>`).join("");
+  const labels = data.starts.filter(start => start <= 9);
+  const rows = labels.map(start => {
+    const startIndex = data.starts.indexOf(start);
+    const row = startIndex * data.tenors.length;
+    const startLabel = data.startLabels[startIndex];
+    const cells = curvePairs.map(pair => {
+      const [a, b] = pair.map(tenor => row + data.tenors.indexOf(tenor));
+      const marked = extrapolated(a) || extrapolated(b);
+      const value = isZ ? trailingSpreadZ(curveValues(a, b)) : curveBp(a, b, last);
+      const text = value === null ? "—" : positiveSign(value);
+      const reading = isZ ? `250D z-score ${text}` : bp(value);
+      const description = `${startLabel} ${curvePairLabel(pair)}: ${reading}${marked ? ", extrapolated leg" : ""}`;
+      return `<td style="${isZ ? zTint(value) : ""}"><button type="button" data-curve-a="${a}" data-curve-b="${b}"
+        aria-pressed="false" aria-label="${description}">${text}${marked ? "<sup>†</sup>" : ""}</button></td>`;
+    }).join("");
+    return `<tr><th scope="row">${startLabel}</th>${cells}</tr>`;
+  }).join("");
+  const caption = isZ ? "" : "<caption>Both legs share the same start. Select a cell in either matrix to view the spread history.</caption>";
+  matrix.innerHTML = `<table>${caption}<thead><tr><th scope="col">Start</th>${headers}</tr></thead><tbody>${rows}</tbody></table>`;
+  matrix.addEventListener("click", event => {
+    const button = event.target.closest("button[data-curve-a]");
+    if (!button) return;
+    byId("curve-a").value = button.dataset.curveA;
+    byId("curve-b").value = button.dataset.curveB;
+    drawCurve();
+  });
+}
+
+function drawChart(id, values, label, units, color) {
+  return Plotly.react(id, [{
+    type: "scatter", mode: "lines", x: data.dates, y: values, name: label,
+    line: {color, width: 1.8}, hovertemplate: `${hoverDate}<br>%{y:.3f} ${units}<extra>${label}</extra>`,
+  }], {
+    margin: {l: 56, r: 24, t: 14, b: 40}, paper_bgcolor: "#fff", plot_bgcolor: "#fff",
+    font: {family: "Inter, Segoe UI, sans-serif", color: "#304e61"},
+    xaxis: {type: "date", showgrid: false, automargin: true},
+    yaxis: {ticksuffix: units === "%" ? "%" : " bp", gridcolor: "#e4edf2", zerolinecolor: "#9aabb8", automargin: true},
+    hovermode: "x", uirevision: id,
+  }, config);
+}
+
+function drawHistory() {
+  const index = selected("structure");
+  document.querySelectorAll("button[data-index]").forEach(button => {
+    button.setAttribute("aria-pressed", Number(button.dataset.index) === index);
+  });
+  const z = data.z[index];
+  byId("selected-rate").textContent = `${name(index)} · ${data.series[index][last].toFixed(3)}% · z-score ${z === null ? "—" : positiveSign(z)}${extrapolated(index) ? " · extrapolated" : ""}`;
+  return drawChart("history-chart", data.series[index], name(index), "%", "#126486");
+}
+
+function trailingSpreadZ(values) {
+  const window = values.slice(-250);
+  if (window.length !== 250) return null;
+  const mean = window.reduce((sum, value) => sum + value, 0) / window.length;
+  const squaredDeviations = window.reduce((sum, value) => sum + (value - mean) ** 2, 0);
+  const std = Math.sqrt(squaredDeviations / (window.length - 1));
+  return std > 1e-12 ? (window.at(-1) - mean) / std : null;
+}
+
+function spreadReading(label, values) {
+  const z = trailingSpreadZ(values);
+  return `${label} · ${bp(values.at(-1))} · 250D z-score ${z === null ? "—" : positiveSign(z)}`;
+}
+
+function drawCurve() {
+  const a = selected("curve-a"), b = selected("curve-b");
+  const values = curveValues(a, b);
+  const label = `${name(b)} − ${name(a)}`;
+  byId("curve-reading").textContent = spreadReading(label, values);
+  document.querySelectorAll("button[data-curve-a]").forEach(button => {
+    button.setAttribute("aria-pressed", Number(button.dataset.curveA) === a && Number(button.dataset.curveB) === b);
+  });
+  return drawChart("curve-chart", values, label, "bp", "#146e78");
+}
+
+function drawFly() {
+  const a = selected("wing-a"), b = selected("belly"), c = selected("wing-b");
+  const values = data.series[b].map((value, i) => (2 * value - data.series[a][i] - data.series[c][i]) * 100);
+  const label = `2 × ${name(b)} − ${name(a)} − ${name(c)}`;
+  byId("fly-reading").textContent = spreadReading(label, values);
+  return drawChart("fly-chart", values, label, "bp", "#685487");
+}
+
+drawMatrix("rates", false);
+drawMatrix("zscores", true);
+drawCurveMatrix("curve-matrix", false);
+drawCurveMatrix("curve-z-matrix", true);
+byId("structure").addEventListener("change", drawHistory);
+for (const id of ["curve-a", "curve-b"]) byId(id).addEventListener("change", drawCurve);
+for (const id of ["wing-a", "belly", "wing-b"]) byId(id).addEventListener("change", drawFly);
+drawHistory();
+drawCurve();
+drawFly();
+</script>
+</body>
+</html>
