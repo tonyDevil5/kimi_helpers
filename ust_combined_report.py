@@ -33,6 +33,15 @@ def latest_report(folder: Path, pattern: str) -> Path:
     return paths[-1]
 
 
+def latest_ust_spread_fair_value() -> tuple[str, Path]:
+    folder = ROOT / 'ust_swap_spread_fair_value_output'
+    pattern = 'UST_Swap_Spread_Fair_Value_????????.html'
+    versions = sorted((folder / 'v2').glob(pattern))
+    if versions:
+        return 'UST swap spread fair value v2.0', versions[-1]
+    return 'UST swap spread fair value', latest_report(folder, pattern)
+
+
 def refresh_reports(backtest_root: Path) -> None:
     jobs = [
         (ROOT, ['ust_fair_value_report.py', '--format', 'interactive']),
@@ -196,13 +205,14 @@ def main():
     args = parser.parse_args()
     if not args.from_existing:
         refresh_reports(args.backtest_root)
+    spread_fv_title, spread_fv_path = latest_ust_spread_fair_value()
     sources = [
         ('fair-value', 'UST fair value', latest_report(ROOT/'ust_fair_value_output', 'UST_FairValue_Report_Interactive_????????.html')),
         ('bund-fair-value', 'Bund fair value', latest_report(ROOT/'bund_fair_value_output', 'Bund_FairValue_Report_????????.html')),
         ('technical', 'Technical & DM gov bonds', latest_report(ROOT/'ust_technical_output', 'UST_Technical_Monitor_????????.html')),
         ('momentum', 'Momentum & walk-forward', args.backtest_root/'strategy_example'/'ust10y_momentum_output'/'ust10y_cta_strategy_comparison.html'),
         ('swap-spreads', 'Swap spreads', latest_report(ROOT/'swap_spread_output', 'SwapSpread_Report_????????.html')),
-        ('ust-spread-fv', 'UST swap spread fair value', latest_report(ROOT/'ust_swap_spread_fair_value_output', 'UST_Swap_Spread_Fair_Value_????????.html')),
+        ('ust-spread-fv', spread_fv_title, spread_fv_path),
         ('bund-spread-fv', 'Bund swap spread fair value', latest_report(ROOT/'bund_swap_spread_output', 'German_Swap_Spread_Fair_Value_????????.html')),
     ]
     build_report(sources, args.output)

@@ -1,4 +1,4 @@
-"""J.P. Morgan UST swap spread fair value, Figures 12, 14 and 15."""
+"""UST swap spread fair value v2.0, based on the November 2026 TFP and ZDS specifications."""
 
 from __future__ import annotations
 
@@ -26,46 +26,41 @@ from eur_forward_basis_history import atomic_csv
 from html_report_utils import df_to_html_table, page_template
 from swap_spread_report import _normalize_bdh
 
-OUT = Path(__file__).with_name("ust_swap_spread_fair_value_output")
+OUT = Path(__file__).with_name("ust_swap_spread_fair_value_output") / "v2"
 START = "2019-12-01"
-PAPER_DATE = pd.Timestamp("2026-06-11")
+FIT_START = "2023-11-01"
+PAPER_DATE = pd.Timestamp("2026-11-20")
+ROLLING_DAYS = 120
 TENORS = (2, 3, 5, 7, 10, 20, 30)
 SECTORS = [f"{n}Y" for n in TENORS]
 TFP = "TFP (bp/year)"
 ZDS = "ZDS (bp)"
-DEP = "Excess deposits ($tn)"
-VOL10 = "1Y×10Y normal vol (bp/day)"
-VOL1 = "1Y×1Y normal vol (bp/day)"
+ISSUANCE = "Gross coupon issuance / Fed assets (6M, %)"
+VOL55 = "5Y×5Y normal vol (bp/day)"
 WAM = "Treasury WAM (months)"
-NET = "Marketable debt ex-SOMA / Fed assets"
-BILLS = "T-bills outstanding (1M % change)"
 FED = "Fed assets ($tn)"
-OIS = "3M×3M SOFR OIS (%)"
+OIS3M = "3M×3M SOFR OIS (%)"
+OIS1Y = "1Y×1Y SOFR OIS (%)"
+SPX_DRAWDOWN = "SPX drawdown from 3M high (%)"
 DEALER = "Dealer Treasury positions / marketable debt (%)"
-SPECS = {TFP: (DEP, VOL10, WAM, NET), ZDS: (BILLS, FED, VOL1, OIS, DEALER)}
+SPECS = {TFP: (ISSUANCE, VOL55, OIS3M, WAM), ZDS: (FED, DEALER, SPX_DRAWDOWN, OIS1Y)}
 BBG = {
-    "deposit": "ALCLDEPO Index", "loans": "ALCBLOAN Index", "fed": "FARBAST Index",
-    "soma": "FARBTRSY Index", "marketable": "DEBPMARK Index", "bills": "DEBPBILL Index",
-    "wam": "USMKDEBT Index", "vol10": "USSNA110 FMCA Curncy",
-    "vol1": "USSNA11 FMCA Curncy", "legacy10": "USSN0110 FMCA Curncy",
-    "legacy1": "USSN011 FMCA Curncy", "ois3m": "USOSFRC Curncy", "ois6m": "USOSFRF Curncy",
+    "fed": "FARBAST Index", "marketable": "DEBPMARK Index", "wam": "USMKDEBT Index",
+    "vol55": "USSNA55 FMCA Curncy", "ois3m": "USOSFRC Curncy", "ois6m": "USOSFRF Curncy",
+    "ois1y1y": "S0490FS 1Y1Y BLC Curncy", "spx": "SPX Index",
 }
 DEALER_KEYS = ("PDPOSGST-TOT", "PDPOSTIPS-L2", "PDPOSTIPS-G2", "PDPOSTIPS-G6L11", "PDPOSTIPS-G11")
 FISCAL = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/auctions_query"
+FISCAL_UPDATED = FISCAL.replace("auctions_query", "treasury_securities_auctions_v2")
 NYFED = "https://markets.newyorkfed.org/api/pd/get/"
-PUBLISHED_BETAS = {TFP: (-.6, -.6, .3, .1, .5), ZDS: (-107.8, -.1, 12.39, -2.09, 2.9, 9.5)}
-PUBLISHED_MARKS = (-13.8, -20.4, -27.9, -35.6, -41.0, -68.0, -71.6)
-PUBLISHED_HALF = (-13, -18, -26, -34, -40, -66, -70)
-PUBLISHED_FULL = (-14, -20, -27, -35, -41, -66, -71)
-SCENARIO = {DEP: 5.4, VOL10: 5.1, WAM: 70., NET: 4.1,
-            BILLS: -.6, FED: 6.8, VOL1: 6.3, OIS: 3.8, DEALER: 1.9}
-# Reviewed isolated quote reversals. Compare against the surrounding closes and
-# the parallel Bloomberg OIS series before applying a date-specific replacement.
+PUBLISHED_BETAS = {TFP: (-17.9, .1, .2, .4, .2), ZDS: (-100.3, 8.7, 10.9, .2, 4.)}
+PUBLISHED_CURRENT = {ISSUANCE: 32.4, VOL55: 6.2, OIS3M: 4.5, WAM: 69.,
+                     FED: 6.8, DEALER: 1.5, SPX_DRAWDOWN: -11.6, OIS1Y: 4.6}
+SCENARIO = {ISSUANCE: 32.4, VOL55: 6.3, OIS3M: 4.6, WAM: 69.,
+            FED: 6.8, DEALER: 1.6, SPX_DRAWDOWN: 0., OIS1Y: 4.7}
+# Use the preceding quote for verified isolated reversals.
 VOL_REPAIRS = (
-    ("2020-11-24", "legacy10", 106.588),
-    ("2023-06-22", "vol10", 57.348),
-    ("2024-06-10", "vol10", 62.),
-    ("2024-06-10", "vol1", 70.),
+    ("2024-06-10", "vol55", 43.),
 )
 
 
@@ -99,39 +94,64 @@ def dealer_history():
     return wide.sum(axis=1, min_count=len(DEALER_KEYS)).dropna().rename("dealer_millions").to_frame()
 
 
-def benchmark_auctions():
-    fields = "cusip,auction_date,issue_date,dated_date,maturity_date,int_rate,original_security_term,reopening,security_type,inflation_index_security,floating_rate"
+def treasury_auctions(asof):
+    fields = ("cusip,auction_date,issue_date,dated_date,maturity_date,int_rate,original_security_term,"
+              "reopening,security_type,inflation_index_security,floating_rate,offering_amt")
     records = get_json(FISCAL, filter="auction_date:gte:2018-12-01", fields=fields, sort="auction_date",
                        **{"page[size]": 5000})
     if records["meta"]["total-pages"] != 1:
         raise ValueError("Treasury auction response exceeds the configured page size")
-    data = pd.DataFrame(records["data"])
+    historical = pd.DataFrame(records["data"]).assign(source="Treasury Fiscal Data auction history")
+    recent_start = (asof - pd.DateOffset(months=2)).date().isoformat()
+    recent = get_json(FISCAL_UPDATED,
+                      filter=f"issue_date:gte:{recent_start},issue_date:lte:{asof:%Y-%m-%d}",
+                      **{"page[size]": 5000})
+    if recent["meta"]["total-pages"] != 1:
+        raise ValueError("Updated Treasury auction response exceeds the configured page size")
+    updated = pd.DataFrame(recent["data"]).rename(columns={
+        "comp_auction_close_date": "auction_date", "inflation_protected": "inflation_index_security",
+    })
+    if updated.empty:
+        raise ValueError("Treasury's updated auction feed returned no recent records")
+    updated = updated.loc[:, fields.split(",")].assign(source="Treasury Fiscal Data updated auction feed")
+    data = pd.concat([historical, updated], ignore_index=True)
+    for col in ("auction_date", "issue_date", "dated_date", "maturity_date"):
+        data[col] = pd.to_datetime(data[col], format="%Y-%m-%d", errors="coerce")
+    data = data.loc[data["auction_date"].le(asof) & data["issue_date"].le(asof)
+                    & data["security_type"].isin(["Note", "Bond"])].copy()
+    data = data.drop_duplicates(["cusip", "issue_date"], keep="last")
+    issuance = data[["cusip", "auction_date", "issue_date", "security_type", "reopening", "offering_amt", "source"]].copy()
+    issuance["offering_amt"] = pd.to_numeric(issuance["offering_amt"], errors="coerce")
+    if issuance.empty or issuance["offering_amt"].isna().any() or not issuance["offering_amt"].gt(0).all():
+        raise ValueError("Missing or invalid Treasury coupon auction offering amounts")
+    if issuance.duplicated(["cusip", "auction_date"]).any():
+        raise ValueError("Duplicate coupon auction records")
     tenor_map = {f"{n}-Year": n for n in TENORS}
     data["tenor"] = data["original_security_term"].map(tenor_map)
     data["int_rate"] = pd.to_numeric(data["int_rate"], errors="coerce")
     data = data.loc[data["tenor"].notna() & data["int_rate"].notna()
-                    & data["security_type"].isin(["Note", "Bond"]) & data["reopening"].eq("No")
+                    & data["reopening"].eq("No")
                     & data["inflation_index_security"].ne("Yes") & data["floating_rate"].ne("Yes")].copy()
-    for col in ("auction_date", "issue_date", "dated_date", "maturity_date"):
-        data[col] = pd.to_datetime(data[col], errors="coerce")
     data["dated_date"] = data["dated_date"].fillna(data["issue_date"])
-    return data.sort_values("issue_date")
+    return data.sort_values("issue_date"), issuance.sort_values(["issue_date", "cusip"])
 
 
 def inputs(asof, offline):
-    OUT.mkdir(exist_ok=True)
-    paths = [OUT / name for name in ("bloomberg_history.csv", "dealer_history.csv", "treasury_benchmarks.csv")]
+    OUT.mkdir(parents=True, exist_ok=True)
+    paths = [OUT / name for name in ("bloomberg_history.csv", "dealer_history.csv", "treasury_benchmarks.csv",
+                                    "treasury_coupon_issuance.csv")]
     if offline:
         return (pd.read_csv(paths[0], index_col="date", parse_dates=True),
                 pd.read_csv(paths[1], index_col="date", parse_dates=True),
-                pd.read_csv(paths[2], parse_dates=["auction_date", "issue_date", "dated_date", "maturity_date"]))
+                pd.read_csv(paths[2], parse_dates=["auction_date", "issue_date", "dated_date", "maturity_date"]),
+                pd.read_csv(paths[3], parse_dates=["auction_date", "issue_date"]))
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(bbg_data, asof), pool.submit(dealer_history), pool.submit(benchmark_auctions)]
-        raw, dealers, auctions = [job.result() for job in jobs]
-    for frame, path in zip((raw.rename_axis("date").reset_index(), dealers.rename_axis("date").reset_index(), auctions),
+        jobs = [pool.submit(bbg_data, asof), pool.submit(dealer_history), pool.submit(treasury_auctions, pd.Timestamp(asof))]
+        raw, dealers, (auctions, issuance) = [job.result() for job in jobs]
+    for frame, path in zip((raw.rename_axis("date").reset_index(), dealers.rename_axis("date").reset_index(), auctions, issuance),
                            paths):
         atomic_csv(frame, path)
-    return raw, dealers, auctions
+    return raw, dealers, auctions, issuance
 
 
 def qdate(date):
@@ -206,7 +226,26 @@ def clean_volatility(raw):
     return clean, pd.DataFrame(audit)
 
 
-def build_panel(raw, dealers, auctions):
+def issuance_to_fed(issuance, fed, dates):
+    offers = issuance.groupby("issue_date")["offering_amt"].sum() / 1e6
+    start = max(offers.index.min(), fed.dropna().index.min() + pd.Timedelta(days=1))
+    calendar = pd.date_range(start, dates[-1], freq="D")
+    window = VariableOffsetWindowIndexer(index=calendar, offset=pd.DateOffset(months=6))
+    gross = offers.reindex(calendar, fill_value=0).rolling(window, closed="right").sum()
+    assets = align(fed, calendar, lag=1).rolling(window, closed="right").mean()
+    ratio = 100 * gross / assets
+    return ratio.loc[start + pd.DateOffset(months=6):].reindex(dates)
+
+
+def equity_drawdown(spx, dates):
+    spx = spx.dropna()
+    window = VariableOffsetWindowIndexer(index=spx.index, offset=pd.DateOffset(months=3))
+    trailing_high = spx.rolling(window, closed="both").max()
+    drawdown = ((spx / trailing_high - 1.) * 100).clip(upper=0.)
+    return align(drawdown.loc[spx.index[0] + pd.DateOffset(months=3):], dates)
+
+
+def build_panel(raw, dealers, auctions, issuance):
     yields = raw[[f"GT{n} Govt" for n in TENORS]].set_axis(SECTORS, axis=1)
     quoted = raw[[f"USSFCT{n:02} BGN Curncy" for n in TENORS]].set_axis(SECTORS, axis=1)
     swaps = raw[[f"USOSFR{n} Curncy" for n in TENORS]].set_axis(SECTORS, axis=1)
@@ -229,16 +268,15 @@ def build_panel(raw, dealers, auctions):
     series = {key: raw[ticker] for key, ticker in BBG.items()}
     dates = factors.index
     drivers = pd.DataFrame(index=dates)
-    drivers[DEP] = align((series["deposit"] - series["loans"]) / 1000, dates, 2)
-    drivers[VOL10] = series["vol10"].combine_first(series["legacy10"]).reindex(dates) / np.sqrt(252)
-    drivers[VOL1] = series["vol1"].combine_first(series["legacy1"]).reindex(dates) / np.sqrt(252)
+    drivers[ISSUANCE] = issuance_to_fed(issuance, series["fed"], dates)
+    drivers[VOL55] = series["vol55"].reindex(dates) / np.sqrt(252)
     drivers[WAM] = align(series["wam"], dates, 35)
     market = align(series["marketable"], dates, 6)
     fed = align(series["fed"], dates, 1)
-    drivers[NET] = (market - align(series["soma"], dates, 1)) / fed
-    drivers[BILLS] = align(series["bills"].dropna().pct_change() * 100, dates, 6)
     drivers[FED] = fed / 1e6
-    drivers[OIS] = forward_ois(series["ois3m"].reindex(dates), series["ois6m"].reindex(dates))
+    drivers[OIS3M] = forward_ois(series["ois3m"].reindex(dates), series["ois6m"].reindex(dates))
+    drivers[OIS1Y] = series["ois1y1y"].reindex(dates)
+    drivers[SPX_DRAWDOWN] = equity_drawdown(series["spx"], dates)
     drivers[DEALER] = 100 * align(dealers["dealer_millions"], dates, 8) / market
     return spreads, durations, ids, sector_errors, factors.join(drivers)
 
@@ -246,8 +284,7 @@ def build_panel(raw, dealers, auctions):
 def train_models(panel):
     stats, parameters = [], []
     for target, drivers in SPECS.items():
-        start = "2020-06-01" if target == TFP else "2021-06-01"
-        training = panel.loc[start:PAPER_DATE, [target, *drivers]].dropna()
+        training = panel.loc[FIT_START:PAPER_DATE, [target, *drivers]].dropna()
         if len(training) < 250:
             raise ValueError(f"Insufficient complete training data for {target}: {len(training)} observations")
         fitted = sm.OLS(training[target], sm.add_constant(training[list(drivers)], has_constant="add")).fit()
@@ -255,7 +292,7 @@ def train_models(panel):
         panel[target + " fair value"] = fitted.predict(x)
         panel[target + " residual"] = panel[target] - panel[target + " fair value"]
         panel[target + " residual Z"] = panel[target + " residual"] / np.sqrt(fitted.mse_resid)
-        paper_r2, paper_se = (.83, .3) if target == TFP else (.78, 2.9)
+        paper_r2, paper_se = (.38, .3) if target == TFP else (.66, 2.4)
         stats.append({"Factor": target, "Fit starts": training.index[0].date().isoformat(),
                       "Fit ends": training.index[-1].date().isoformat(), "N": str(int(fitted.nobs)),
                       "R²": fitted.rsquared, "Paper R²": paper_r2,
@@ -264,6 +301,39 @@ def train_models(panel):
             parameters.append({"Factor": target, "Predictor": col, "Estimated beta": fitted.params[col],
                                "Paper beta": published, "OLS t-stat": fitted.tvalues[col]})
     return pd.DataFrame(stats), pd.DataFrame(parameters)
+
+
+def train_rolling_models(panel, window=ROLLING_DAYS):
+    rolling = panel[[TFP, ZDS]].copy()
+    columns = ["date", "fair value", "residual", "residual Z", "fit starts", "fit ends",
+               "fit R²", "fit residual S.E.", "constant drivers"]
+    for target, drivers in SPECS.items():
+        complete = panel.loc[FIT_START:, [target, *drivers]].dropna()
+        dates = complete.index
+        x = complete[list(drivers)].to_numpy(dtype=float)
+        y = complete[target].to_numpy(dtype=float)
+        rows = []
+        for i in range(window, len(complete)):
+            prior = x[i - window:i]
+            # Constant regressors cannot be distinguished from the intercept in this window.
+            active = np.ptp(prior, axis=0) > 1e-12
+            mean = prior[:, active].mean(axis=0)
+            scale = prior[:, active].std(axis=0)
+            scaled = (prior[:, active] - mean) / scale
+            design = np.column_stack([np.ones(window), scaled])
+            fitted = sm.OLS(y[i - window:i], design).fit()
+            if fitted.model.rank < design.shape[1]:
+                continue
+            current = np.r_[1., (x[i, active] - mean) / scale]
+            fair = float(current @ fitted.params)
+            residual = y[i] - fair
+            sigma = np.sqrt(fitted.mse_resid)
+            constant = ", ".join(name for name, varies in zip(drivers, active) if not varies)
+            rows.append((dates[i], fair, residual, residual / sigma if sigma > 1e-12 else np.nan,
+                         dates[i - window], dates[i - 1], fitted.rsquared, sigma, constant))
+        results = pd.DataFrame(rows, columns=columns).set_index("date").add_prefix(target + " ")
+        rolling = rolling.join(results)
+    return rolling
 
 
 def sector_fair(pricing_factors, duration, two_year_errors):
@@ -295,10 +365,8 @@ def marks(panel, spreads, durations, errors, asof):
     return date, table.rename_axis("Tenor"), actual, fair, two_year_errors
 
 
-def june_scenario(panel, spreads, durations, errors, params):
+def first_half_2027_scenario(panel, spreads, durations, errors, params):
     date, table, actual, fair, two_year_errors = marks(panel, spreads, durations, errors, PAPER_DATE)
-    if date != PAPER_DATE:
-        raise ValueError("Missing complete Figure 15 inputs on June 11, 2026")
     projected = {}
     effects = []
     for target, drivers in SPECS.items():
@@ -308,19 +376,18 @@ def june_scenario(panel, spreads, durations, errors, params):
         impact = beta.loc[list(drivers)] * (future - base)
         projected[target] = fair[target] + impact.sum()
         for driver in drivers:
-            effects.append({"Factor": target, "Predictor": driver, "June 11 input": base[driver],
-                            "JPM year-end scenario": future[driver], "Effect on factor": impact[driver]})
+            effects.append({"Factor": target, "Predictor": driver, "Model reference input": base[driver],
+                            "Paper 11/20 input": PUBLISHED_CURRENT[driver],
+                            "Paper 1H27 input": future[driver], "Effect on factor": impact[driver]})
     full = pd.Series(projected)
     half = full + .5 * (actual - fair)
-    observed = pd.Series(PUBLISHED_MARKS, index=SECTORS)
-    table = pd.DataFrame({"Observed (bp)": table["Observed (bp)"], "Paper observed (bp)": observed,
-                          "YE 50% (bp)": sector_fair(half, durations.loc[date], two_year_errors),
-                          "Paper YE 50% (bp)": PUBLISHED_HALF,
-                          "YE full (bp)": sector_fair(full, durations.loc[date], two_year_errors),
-                          "Paper YE full (bp)": PUBLISHED_FULL})
-    factors = pd.DataFrame({"Observed": actual, "Fitted June 11": fair, "YE 50%": half, "YE full": full,
-                            "Paper YE 50%": [4.4, -6.0], "Paper YE full": [4.3, -7.6]})
-    return table.rename_axis("Tenor"), factors.rename_axis("Factor"), pd.DataFrame(effects)
+    table = pd.DataFrame({"Reference observed (bp)": table["Observed (bp)"],
+                          "1H27 50% convergence (bp)": sector_fair(half, durations.loc[date], two_year_errors),
+                          "1H27 full convergence (bp)": sector_fair(full, durations.loc[date], two_year_errors)})
+    factors = pd.DataFrame({"Reference observed": actual, "Reference fair value": fair,
+                            "1H27 50% convergence": half, "1H27 full convergence": full,
+                            "Paper 1H27 fair value": [4.3, -5.9]})
+    return date, table.rename_axis("Tenor"), factors.rename_axis("Factor"), pd.DataFrame(effects)
 
 
 def plot_panels(frames, inline=False, width=2):
@@ -363,11 +430,11 @@ def calculation_summary(date, table, fair):
       <div class="fv-arrow" aria-hidden="true">↓</div>
       <div class="fv-branches">
         <div class="fv-node"><strong>2a. Estimate fair TFP (Figure 12)</strong>
-          <p>Fit observed TFP on excess deposits, 1Y×10Y volatility, Treasury WAM and marketable debt
-          ex-SOMA relative to Fed assets. TFP sets how fast the fair spread falls with duration.</p></div>
+          <p>Fit observed TFP on six-month coupon issuance relative to Fed assets, 5Y×5Y normal volatility,
+          3M×3M OIS and Treasury WAM. TFP sets how fast the fair spread falls with duration.</p></div>
         <div class="fv-node"><strong>2b. Estimate fair ZDS (Figure 14)</strong>
-          <p>Fit observed ZDS on bill supply growth, Fed assets, 1Y×1Y volatility, 3M×3M OIS
-          and dealer holdings. ZDS sets the fair spread at zero duration.</p></div>
+          <p>Fit observed ZDS on Fed assets, dealer holdings relative to Treasury debt, the S&amp;P 500
+          drawdown and 1Y×1Y OIS. ZDS sets the fair spread at zero duration.</p></div>
       </div>
       <div class="fv-arrow" aria-hidden="true">↓</div>
       <div class="fv-node fv-equation"><strong>3. Rebuild fair value for each tenor (Figure 15)</strong>
@@ -384,39 +451,67 @@ def calculation_summary(date, table, fair):
     """
 
 
-def render(panel, spreads, current, sector_series, model_stats, params, scenario, vol_audit):
+def render(panel, spreads, current, sector_series, model_stats, params, scenario, vol_audit, issuance,
+           rolling, rolling_current, rolling_sector_series):
     date, table, actual, fair, _ = current
     fairs, _, sector_z = sector_series
     table = table.assign(**{"Residual Z": sector_z.loc[date]})
-    june, june_factors, effects = scenario
+    rolling_date, rolling_table, rolling_actual, rolling_fair, _ = rolling_current
+    rolling_fairs, _, rolling_z = rolling_sector_series
+    rolling_table = rolling_table.assign(**{"Residual Z": rolling_z.loc[rolling_date]})
+    scenario_date, scenario_spreads, scenario_factors, effects = scenario
     fmt = lambda data: df_to_html_table(data, fmt="{:.3f}")
     factor_table = pd.DataFrame({
         "Observed": actual, "Fair value": fair, "Residual": actual - fair,
         "Residual Z": [panel.at[date, factor + " residual Z"] for factor in actual.index],
     }).rename_axis("Factor")
-    factor_charts = {f: panel[[f, f + " fair value"]].set_axis(["Observed", "Fair value"], axis=1) for f in SPECS}
+    rolling_summary = []
+    row = rolling.loc[rolling_date]
+    for factor in SPECS:
+        rolling_summary.append({
+            "Factor": factor, "Observed": rolling_actual[factor], "Fair value": rolling_fair[factor],
+            "Residual": row[factor + " residual"], "Residual Z": row[factor + " residual Z"],
+            "Fit starts": row[factor + " fit starts"].date().isoformat(),
+            "Fit ends": row[factor + " fit ends"].date().isoformat(),
+            "Fit R²": row[factor + " fit R²"], "Constant drivers": row[factor + " constant drivers"] or "None",
+        })
+    factor_charts = {f: pd.DataFrame({"Observed": panel[f], "Fixed fair value": panel[f + " fair value"],
+                                     "120D rolling fair value": rolling[f + " fair value"]}) for f in SPECS}
     driver_names = list(dict.fromkeys(d for names in SPECS.values() for d in names))
     driver_table = pd.DataFrame({"Predictor": driver_names, "Latest": panel.loc[date, driver_names].to_numpy()})
-    history = {tenor: pd.DataFrame({"Observed": spreads[tenor], "Fair value": fairs[tenor]}) for tenor in SECTORS}
+    history = {tenor: pd.DataFrame({"Observed": spreads[tenor], "Fixed fair value": fairs[tenor],
+                                  "120D rolling fair value": rolling_fairs[tenor]}) for tenor in SECTORS}
     sections = [
         ("Latest swap spread valuation",
          "<p>Spread is SOFR fixed rate minus Treasury yield. Fair value uses fitted ZDS minus fitted TFP "
          "times current modified duration, plus the trailing two-year mean sector deviation. "
          "Residual is observed minus fair value.</p>"
          + df_to_html_table(table, gradient_cols=["Residual (bp)", "Residual Z"], fmt="{:.2f}") + fmt(factor_table)),
+        ("120-day rolling valuation",
+         f"<p>Market close {rolling_date:%d %b %Y}. Each TFP and ZDS fit uses its prior {ROLLING_DAYS} complete daily "
+         "observations from the v2.0 sample. The valuation uses current drivers. The fit excludes that close. "
+         "A driver that stays constant during the fit is absorbed into the intercept. The same duration and "
+         "sector adjustments convert the rolling factors into swap-spread fair values.</p>"
+         + df_to_html_table(rolling_table, gradient_cols=["Residual (bp)", "Residual Z"], fmt="{:.2f}")
+         + fmt(pd.DataFrame(rolling_summary))),
         ("How fair value is calculated", calculation_summary(date, table, fair)),
-        ("Figure 15 reconstruction",
-         "<p>The year-end scenario uses the driver levels printed in the June report and the estimated coefficients. "
-         "Full convergence removes the June factor residuals. Half convergence retains half. Both scenarios "
-         "use June benchmark durations and trailing two-year sector deviations.</p>"
-         + fmt(june) + fmt(june_factors) + fmt(effects)),
+        ("First-half 2027 swap-spread scenario",
+         f"<p>The scenario applies the published 1H27 driver levels to the estimated v2.0 coefficients. "
+         f"The reference close is {scenario_date:%d %b %Y}. Half convergence retains half of the reference factor residuals. "
+         "Both scenarios use reference benchmark durations and two-year sector deviations.</p>"
+         + fmt(scenario_spreads) + fmt(scenario_factors) + fmt(effects)),
         ("Figure 12 and 14 factor fits", fmt(model_stats) + fmt(params) + plot_panels(factor_charts, inline=True)),
-        ("Factor residuals", plot_panels({f: panel[[f + " residual"]].set_axis(["Residual"], axis=1) for f in SPECS})),
+        ("Factor residuals", plot_panels({
+            f: pd.DataFrame({"Fixed-fit residual": panel[f + " residual"],
+                             "120D rolling residual": rolling[f + " residual"]}) for f in SPECS})),
         ("Residual Z-scores",
          "<p>Each tenor is standardized against its prior two years of daily residuals, excluding the current close "
-         "and requiring 250 observations. Factor Z-scores divide the residual by the June calibration's residual standard error.</p>"
-         + plot_panels({tenor: sector_z[[tenor]].set_axis(["Residual Z"], axis=1) for tenor in SECTORS})
-         + plot_panels({f: panel[[f + " residual Z"]].set_axis(["Residual Z"], axis=1) for f in SPECS})),
+         "and requiring 250 observations per model. Factor Z-scores divide the residual by its model’s "
+         "in-fit residual standard error.</p>"
+         + plot_panels({tenor: pd.DataFrame({"Fixed-fit Z": sector_z[tenor],
+                                           "120D rolling Z": rolling_z[tenor]}) for tenor in SECTORS})
+         + plot_panels({f: pd.DataFrame({"Fixed-fit Z": panel[f + " residual Z"],
+                                       "120D rolling Z": rolling[f + " residual Z"]}) for f in SPECS})),
         ("Swap spreads by sector", plot_panels(history)),
         ("Predictors", fmt(driver_table) + plot_panels({d: panel[[d]] for d in driver_names}, width=3)),
         ("Volatility quote checks",
@@ -424,29 +519,36 @@ def render(panel, spreads, current, sector_series, model_stats, params, scenario
          "Each flagged quote uses the previous available close of the same Bloomberg series. "
          "The original Bloomberg quotes are saved in bloomberg_history.csv.</p>"
          + (fmt(vol_audit) if not vol_audit.empty else "<p>No reviewed dates in this sample.</p>")),
-        ("Data and conventions", """
-        <p><strong>Bloomberg.</strong> PX_LAST on USSFCT{nn} BGN Curncy, 2Y through 30Y in the seven listed sectors.
-        Before this history starts on October 16, 2020, SOFR par swaps (USOSFR{n}) less generic Treasury yields (GT{n})
+        ("Data and conventions", f"""
+        <p><strong>Bloomberg.</strong> PX_LAST on USSFCT{{nn}} BGN Curncy, 2Y through 30Y in the seven listed sectors.
+        Before this history starts on October 16, 2020, SOFR par swaps (USOSFR{{n}}) less generic Treasury yields (GT{{n}})
         provide a maturity proxy. Generic yields and Treasury auction cash flows provide modified duration under
         Actual/Actual, semiannual compounding, T+1 settlement. Benchmark switches are inferred from original auction issue dates.</p>
-        <p><strong>Funding and supply.</strong> Excess deposits use ALCLDEPO less ALCBLOAN. WAM uses quarterly USMKDEBT.
-        DEBPMARK less FARBTRSY, divided by FARBAST, implements the debt factor. DEBPBILL supplies the monthly bill-stock change.
-        FARBAST is also the ZDS balance sheet driver. Weekly H.8 figures are lagged two calendar days,
-        H.4.1 one day, monthly issuance stocks six days, and the quarterly WAM 35 days to approximate publication timing.</p>
-        <p><strong>Rates and vol.</strong> The 3M×3M rate is implied from USOSFRC and USOSFRF spot quotes
-        with ACT/360. Volatility uses USSNA110 and USSNA11 FMCA, and the corresponding USSN0110 and USSN011 OIS series
-        where SOFR quotes are unavailable. Annual normal bp are divided by √252.</p>
+        <p><strong>Funding and supply.</strong> The long-term issuance proxy sums publicly offered Treasury note
+        and bond auction amounts over six calendar months, on settlement dates. The recent issues come from
+        Treasury’s updated auction feed. The latest coupon settlement in the data is {issuance["issue_date"].max():%d %b %Y}.
+        The series includes reopenings, TIPS
+        and FRNs. Divide by the time-weighted mean of FARBAST over the same window. FARBAST is also the
+        ZDS balance sheet driver. Apply a one-calendar-day lag to Fed assets and a 35-day lag to quarterly
+        Treasury WAM (USMKDEBT) to approximate publication timing.</p>
+        <p><strong>Rates, volatility and equities.</strong> 3M×3M OIS is implied from USOSFRC and USOSFRF
+        using ACT/360. 1Y×1Y OIS uses S0490FS 1Y1Y BLC Curncy. 5Y×5Y normal volatility uses USSNA55
+        FMCA Curncy, converted from annual normal bp to bp/day by dividing by √252. SPX Index is measured
+        relative to its highest close in the preceding three calendar months, including the current close,
+        and capped at zero. The latest available SPX close is used on Treasury dates without an equity close.</p>
         <p><strong>Dealer positions.</strong> NY Fed net outright Treasury total plus its four TIPS maturity buckets, divided
-        by marketable debt. Reports are lagged eight calendar days from Wednesday observation dates.</p>
+        by outstanding marketable Treasury debt (DEBPMARK, six-day reporting lag). Dealer reports are
+        lagged eight calendar days from their Wednesday observation dates.</p>
         <p>Daily cross-sectional fits use 2Y, 3Y, 5Y, 7Y, 10Y, 20Y and 30Y. The negative slope is TFP and the intercept is ZDS.
-        Daily time-series regressions retain the paper's June 2026 end date when valuing later closes.
-        Published firm-specific curves, projected durations and the unrounded year-end assumptions may differ.</p>
-        <p>Reference: J.P. Morgan, <em>Interest Rate Derivatives, 2026 Mid-Year Outlook</em>, June 12, 2026, Figures 12–15.
+        The fixed time-series regressions use November 2023 through the paper’s November 20, 2026 reference
+        close. Later closes use the same fitted coefficients. Published firm-specific curves, the definition
+        of long-term issuance and unrounded scenario inputs may differ.</p>
+        <p>Reference: Supplied J.P. Morgan Figures 12 and 14.
         <a href="https://fiscaldata.treasury.gov/datasets/treasury-securities-auctions-data/">Treasury auction data</a> ·
         <a href="https://www.newyorkfed.org/markets/counterparties/primary-dealers-statistics">NY Fed primary dealer statistics</a></p>"""),
     ]
     html = "".join(f"<section><h2>{title}</h2>{body}</section>" for title, body in sections)
-    return page_template("UST Swap Spread Fair Value", f"Market close {date:%d %b %Y} · Bloomberg and official data · J.P. Morgan model",
+    return page_template("UST Swap Spread Fair Value v2.0", f"Market close {date:%d %b %Y} · Bloomberg and official data",
                          html)
 
 
@@ -456,15 +558,19 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Use locally saved source history")
     args = parser.parse_args()
     cutoff = pd.Timestamp(args.asof)
-    raw, dealers, auctions = inputs(args.asof, args.offline)
+    raw, dealers, auctions, issuance = inputs(args.asof, args.offline)
     clean, vol_audit = clean_volatility(raw.loc[:cutoff])
-    spreads, durations, ids, errors, panel = build_panel(clean, dealers, auctions)
+    spreads, durations, ids, errors, panel = build_panel(clean, dealers, auctions, issuance)
     stats, params = train_models(panel)
+    rolling = train_rolling_models(panel)
     current = marks(panel, spreads, durations, errors, cutoff)
+    rolling_current = marks(rolling, spreads, durations, errors, cutoff)
     sector_series = sector_history(panel, spreads, durations, errors)
-    scenario = june_scenario(panel, spreads, durations, errors, params)
+    rolling_sector_series = sector_history(rolling, spreads, durations, errors)
+    scenario = first_half_2027_scenario(panel, spreads, durations, errors, params)
     date = current[0]
-    document = render(panel, spreads, current, sector_series, stats, params, scenario, vol_audit)
+    document = render(panel, spreads, current, sector_series, stats, params, scenario, vol_audit, issuance,
+                      rolling, rolling_current, rolling_sector_series)
     path = OUT / f"UST_Swap_Spread_Fair_Value_{date:%Y%m%d}.html"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(document, encoding="utf-8")
@@ -473,10 +579,13 @@ def main():
     history = history.join(ids.add_prefix("Benchmark CUSIP ")).join(errors.add_prefix("Sector deviation "))
     history = history.join(sector_series[1].add_prefix("Spread residual ")).join(
         sector_series[2].add_prefix("Spread residual Z "))
+    history = history.join(rolling.drop(columns=[TFP, ZDS]).add_prefix("120D rolling "))
+    for label, frame in zip(("fair value", "residual", "residual Z"), rolling_sector_series):
+        history = history.join(frame.add_prefix(f"120D rolling spread {label} "))
     atomic_csv(history.rename_axis("date").reset_index(), OUT / "model_history.csv")
     print(stats.to_string(index=False))
     print(current[1].assign(**{"Residual Z": sector_series[2].loc[date]}).round(3).to_string())
-    print(scenario[1].round(3).to_string())
+    print(scenario[2].round(3).to_string())
     print(path)
 
 
