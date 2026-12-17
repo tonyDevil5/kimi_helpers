@@ -55,6 +55,13 @@ import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.offline import get_plotlyjs
 
+from ust_technical_monitor import (
+    BOLL_NSTD, BOLL_WINDOW, FIB_COLOR, FIB_RATIOS, FIB_WINDOW, RSI_PERIOD,
+    SMA_COLORS, SMA_WINDOWS,
+    compute_bollinger, compute_fib_levels, compute_rsi, compute_smas,
+    fib_zone_text, _last_valid,
+)
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -591,6 +598,221 @@ def fig_history(label: str, s: pd.Series, unit: str, fmt: str,
                  f"{s.index[0].date()} to {s.index[-1].date()}",
     )
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Spot technicals (mirrors ust_technical_monitor.py conventions, applied to
+# the pair's spot series from the existing history cache)
+# ---------------------------------------------------------------------------
+def _spot_tech_stats(spot: pd.Series) -> Dict[str, object]:
+    """SMAs, Bollinger bands, Wilder RSI(14), realized vol of daily % changes,
+    Fibonacci retracements off the trailing 252d swing, plus latest snapshot."""
+    s = spot.dropna()
+    smas = compute_smas(s)
+    boll_mid, boll_up, boll_lo, pct_b = compute_bollinger(s)
+    rsi = compute_rsi(s)
+    fib = compute_fib_levels(s)
+    pct_chg = s.pct_change() * 100.0
+    vols = {w: pct_chg.rolling(window=w, min_periods=w).std() * np.sqrt(252.0)
+            for w in (20, 60)}
+    latest = float(s.iloc[-1])
+    st: Dict[str, object] = {
+        "series": s, "smas": smas, "boll_mid": boll_mid, "boll_up": boll_up,
+        "boll_lo": boll_lo, "pct_b": pct_b, "rsi": rsi, "vols": vols,
+        "fib": fib, "latest": latest,
+        "rsi_last": _last_valid(rsi),
+        "pct_b_last": _last_valid(pct_b),
+        "vol20_last": _last_valid(vols[20]),
+        "vol60_last": _last_valid(vols[60]),
+        "fib_zone": fib_zone_text(fib, latest),
+        "fmt": ".2f" if latest > 50 else ".4f",
+    }
+    for w in SMA_WINDOWS:
+        ma_last = smas[w].dropna()
+        st[f"dist_sma{w}_pct"] = (
+            np.nan if ma_last.empty else float((latest / ma_last.iloc[-1] - 1.0) * 100.0)
+        )
+    return st
+
+
+def _fig_spot_tech_main(cfg: PairCfg, st: Dict[str, object]) -> go.Figure:
+    """Spot price with SMA 20/50/100/200 (levels in legend), Bollinger bands
+    (20d 2σ, U/M/L in legend), swing high/low markers and fib retracements."""
+    s: pd.Series = st["series"]  # type: ignore[assignment]
+    smas: Dict[int, pd.Series] = st["smas"]  # type: ignore[assignment]
+    fib: Dict[str, object] = st["fib"]  # type: ignore[assignment]
+    fmt: str = st["fmt"]  # type: ignore[assignment]
+    boll_mid: pd.Series = st["boll_mid"]  # type: ignore[assignment]
+    boll_up: pd.Series = st["boll_up"]  # type: ignore[assignment]
+    boll_lo: pd.Series = st["boll_lo"]  # type: ignore[assignment]
+
+    boll_legend = (
+        f"Bollinger {BOLL_WINDOW}d ±{BOLL_NSTD:g}σ "
+        f"(U {_last_valid(boll_up):{fmt}} / M {_last_valid(boll_mid):{fmt}} / "
+        f"L {_last_valid(boll_lo):{fmt}})"
+    )
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=_xs(boll_lo.index), y=_ys(boll_lo), mode="lines",
+        line=dict(width=0), showlegend=False, hoverinfo="skip",
+    ))
+    fig.add_trace(go.Scatter(
+        x=_xs(boll_up.index), y=_ys(boll_up), mode="lines",
+        line=dict(width=0), fill="tonexty", fillcolor="rgba(148,163,184,0.18)",
+        name=boll_legend, hoverinfo="skip",
+    ))
+    fig.add_trace(go.Scatter(
+        x=_xs(s.index), y=_ys(s), mode="lines", name=f"{cfg.pair} spot",
+        line=dict(color="#174a6e", width=1.4),
+    ))
+    for w in SMA_WINDOWS:
+        ma_last = _last_valid(smas[w])
+        fig.add_trace(go.Scatter(
+            x=_xs(smas[w].index), y=_ys(smas[w]), mode="lines",
+            name=f"SMA{w} ({ma_last:{fmt}})" if pd.notna(ma_last) else f"SMA{w}",
+            line=dict(color=SMA_COLORS[w], width=1.1),
+        ))
+    fig.add_trace(go.Scatter(
+        x=[pd.Timestamp(fib["high_date"]).strftime("%Y-%m-%d")], y=[float(fib["high"])],
+        mode="markers", name=f"{FIB_WINDOW}d swing high ({fib['high']:{fmt}})",
+        marker=dict(color="#dc2626", size=10, symbol="triangle-down",
+                    line=dict(color="black", width=1)),
+    ))
+    fig.add_trace(go.Scatter(
+        x=[pd.Timestamp(fib["low_date"]).strftime("%Y-%m-%d")], y=[float(fib["low"])],
+        mode="markers", name=f"{FIB_WINDOW}d swing low ({fib['low']:{fmt}})",
+        marker=dict(color="#059669", size=10, symbol="triangle-up",
+                    line=dict(color="black", width=1)),
+    ))
+    fig.add_trace(go.Scatter(
+        x=_xs(s.index[-1:]), y=[float(s.iloc[-1])], mode="markers",
+        marker=dict(color="#111827", size=8), showlegend=False, hoverinfo="skip",
+    ))
+    x0 = pd.Timestamp(fib["window_start"]).strftime("%Y-%m-%d")
+    x1 = pd.Timestamp(s.index[-1]).strftime("%Y-%m-%d")
+    label_x = (pd.Timestamp(s.index[-1]) + pd.Timedelta(days=20)).strftime("%Y-%m-%d")
+    levels: Dict[float, float] = fib["levels"]  # type: ignore[assignment]
+    for ratio, value in levels.items():
+        fig.add_shape(
+            type="line", x0=x0, x1=x1, y0=value, y1=value,
+            line=dict(color=FIB_COLOR, width=1, dash="dash"), opacity=0.65,
+        )
+        fig.add_annotation(
+            x=label_x, y=value, text=f"{ratio * 100:.1f}%: {value:{fmt}}",
+            showarrow=False, xanchor="left", yanchor="middle",
+            font=dict(size=10, color=FIB_COLOR),
+        )
+    x_max = (pd.Timestamp(s.index[-1]) + pd.Timedelta(days=150)).strftime("%Y-%m-%d")
+    fig.update_xaxes(range=[_xs(s.index[:1])[0], x_max])
+    fig.update_yaxes(title_text=f"{cfg.pair} spot")
+    _apply_layout(
+        fig, f"{cfg.pair} Spot: Moving Averages, Bollinger Bands, Fibonacci",
+        height=560,
+        subtitle=(
+            f"Fib levels off trailing {FIB_WINDOW}d swing "
+            f"(low {fib['low']:{fmt}} on {pd.Timestamp(fib['low_date']).date()} / "
+            f"high {fib['high']:{fmt}} on {pd.Timestamp(fib['high_date']).date()})"
+        ),
+    )
+    return fig
+
+
+def _fig_spot_tech_rsi(cfg: PairCfg, st: Dict[str, object]) -> go.Figure:
+    rsi: pd.Series = st["rsi"]  # type: ignore[assignment]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=_xs(rsi.index), y=_ys(rsi), mode="lines", name=f"RSI({RSI_PERIOD})",
+        line=dict(color="#174a6e", width=1.3),
+    ))
+    end = pd.Timestamp(rsi.index[-1])
+    start = end - pd.Timedelta(days=int(2 * 365.25))
+    x0, x1 = start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+    for level, line_color in ((70, "#dc2626"), (50, "#64748b"), (30, "#059669")):
+        fig.add_shape(
+            type="line", x0=x0, x1=x1, y0=level, y1=level,
+            line=dict(color=line_color, width=1, dash="dash"),
+        )
+    fig.add_annotation(x=x1, y=70, text="70", showarrow=False, xanchor="left",
+                       font=dict(size=10, color="#dc2626"))
+    fig.add_annotation(x=x1, y=30, text="30", showarrow=False, xanchor="left",
+                       font=dict(size=10, color="#059669"))
+    fig.update_xaxes(range=[x0, (end + pd.Timedelta(days=60)).strftime("%Y-%m-%d")])
+    fig.update_yaxes(title_text=f"RSI({RSI_PERIOD})", range=[0, 100])
+    _apply_layout(
+        fig, f"{cfg.pair} Spot RSI({RSI_PERIOD}, Wilder)", height=340,
+        subtitle=f"Last ~2 years  |  Latest: {st['rsi_last']:.1f}",
+    )
+    return fig
+
+
+def _fig_spot_tech_vol(cfg: PairCfg, st: Dict[str, object]) -> go.Figure:
+    vols: Dict[int, pd.Series] = st["vols"]  # type: ignore[assignment]
+    s: pd.Series = st["series"]  # type: ignore[assignment]
+    fig = go.Figure()
+    colors = {20: "#dc2626", 60: "#2563eb"}
+    for w, vol in vols.items():
+        fig.add_trace(go.Scatter(
+            x=_xs(vol.index), y=_ys(vol), mode="lines", name=f"{w}d vol",
+            line=dict(color=colors[w], width=1.3),
+        ))
+    end = pd.Timestamp(s.index[-1])
+    x0 = (end - pd.Timedelta(days=int(2 * 365.25))).strftime("%Y-%m-%d")
+    x1 = end.strftime("%Y-%m-%d")
+    fig.update_xaxes(range=[x0, x1])
+    fig.update_yaxes(title_text="Realized vol (% ann.)")
+    _apply_layout(
+        fig, f"{cfg.pair} Spot Realized Vol of Daily % Changes", height=340,
+        subtitle=(
+            f"Last ~2 years  |  std of daily % change x sqrt(252)  |  "
+            f"Latest 20d: {st['vol20_last']:.1f}%, 60d: {st['vol60_last']:.1f}%"
+        ),
+    )
+    return fig
+
+
+def _spot_tech_table_html(cfg: PairCfg, st: Dict[str, object]) -> str:
+    fmt: str = st["fmt"]  # type: ignore[assignment]
+    fib: Dict[str, object] = st["fib"]  # type: ignore[assignment]
+    cols = ["Spot", f"RSI({RSI_PERIOD})", "%B (20d,2σ)",
+            "Δ MA20 (%)", "Δ MA50 (%)", "Δ MA100 (%)", "Δ MA200 (%)",
+            "Vol 20d (% ann.)", f"{FIB_WINDOW}d High", f"{FIB_WINDOW}d Low",
+            "Fib zone"]
+    values = {
+        "Spot": f"{st['latest']:{fmt}}",
+        f"RSI({RSI_PERIOD})": f"{st['rsi_last']:.1f}",
+        "%B (20d,2σ)": f"{st['pct_b_last']:.2f}",
+        "Δ MA20 (%)": _fmt(st["dist_sma20_pct"], "{:+.2f}"),
+        "Δ MA50 (%)": _fmt(st["dist_sma50_pct"], "{:+.2f}"),
+        "Δ MA100 (%)": _fmt(st["dist_sma100_pct"], "{:+.2f}"),
+        "Δ MA200 (%)": _fmt(st["dist_sma200_pct"], "{:+.2f}"),
+        "Vol 20d (% ann.)": f"{st['vol20_last']:.2f}",
+        f"{FIB_WINDOW}d High": f"{fib['high']:{fmt}}",
+        f"{FIB_WINDOW}d Low": f"{fib['low']:{fmt}}",
+        "Fib zone": str(st["fib_zone"]),
+    }
+    parts = ['<div class="table-wrap"><table class="data-table sortable-table"><thead><tr>']
+    parts += [f"<th>{html.escape(c)}</th>" for c in cols]
+    parts.append("</tr></thead><tbody><tr>")
+    for c in cols:
+        parts.append(f"<td>{html.escape(values[c])}</td>")
+    parts.append("</tr></tbody></table></div>")
+    return "".join(parts)
+
+
+def _spot_technicals_section(cfg: PairCfg, outrights: pd.DataFrame,
+                             builder: "_ReportBuilder") -> str:
+    st = _spot_tech_stats(outrights["Spot"])
+    return (
+        '<section class="section"><h2>Spot Technicals</h2>'
+        + _spot_tech_table_html(cfg, st)
+        + builder.fig_block(_fig_spot_tech_main(cfg, st), always=True)
+        + builder.fig_block(_fig_spot_tech_rsi(cfg, st), always=True)
+        + builder.fig_block(_fig_spot_tech_vol(cfg, st), always=True)
+        + '<p class="note">Indicators on the spot series (Wilder RSI, Bollinger '
+          f"{BOLL_WINDOW}d ±{BOLL_NSTD:g}σ, SMAs, Fibonacci off the trailing "
+          f"{FIB_WINDOW}d swing) per ust_technical_monitor.py conventions; "
+          "vol = std of daily % changes × √252. Δ MA = spot vs MA in %.</p></section>"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1245,6 +1467,7 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
     )
 
     fixing_section = _fixing_section()
+    spot_tech_section = _spot_technicals_section(cfg, outrights, builder)
 
     document = f"""<!doctype html>
 <html lang="en">
@@ -1263,6 +1486,7 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
 {fixing_section}
 {curve_section}
 {daily_pips_section}
+{spot_tech_section}
 {history_section}
 {spread_section}
 {fly_section}
