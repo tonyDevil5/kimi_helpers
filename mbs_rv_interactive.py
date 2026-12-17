@@ -507,7 +507,9 @@ def _fig_structure_momentum(
 def _fig_cc_fitted(df_basis: pd.DataFrame, response_col: str) -> go.Figure:
     name = {"FNCC": "Conventional", "G2CC": "Ginnie"}[response_col]
     Y, X, model = rv.run_current_coupon_ols(df_basis, response_col)
-    fitted = model.predict(X)
+    keep = _trim_to_main_sample(Y.index)
+    Y = Y.loc[keep]
+    fitted = model.predict(X).loc[keep]
     residual = model.resid
     resid_std = float(np.std(residual))
     latest_resid = float(Y.iloc[-1] - fitted.iloc[-1])
@@ -561,6 +563,7 @@ def _fig_cc_fitted(df_basis: pd.DataFrame, response_col: str) -> go.Figure:
 
 def _fig_rolling_cc(rolling_df: pd.DataFrame, cc_type: str, window: int) -> go.Figure:
     sub = rolling_df[rolling_df["cc_type"] == cc_type].sort_index()
+    sub = sub.loc[_trim_to_main_sample(sub.index)]
     if sub.empty:
         raise ValueError(f"No rolling current-coupon observations for {cc_type}.")
     latest = sub.iloc[-1]
@@ -810,6 +813,22 @@ def _fig_fn_10y_rolling_corr(corr_df: pd.DataFrame, all_sample: Optional[dict]) 
 # ---------------------------------------------------------------------------
 # Chart builders: per-coupon yield basis and distributions
 # ---------------------------------------------------------------------------
+def _trim_to_main_sample(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Keep the last ~3 years and drop sparse early history separated from the
+    main sample by a large gap (e.g. isolated 2022 prints)."""
+    if len(index) < 2:
+        return index
+    cutoff = index[-1] - pd.DateOffset(years=3)
+    index = index[index >= cutoff]
+    if len(index) < 2:
+        return index
+    gaps = index.to_series().diff().dt.days
+    big = gaps[gaps > 45]
+    if not big.empty:
+        index = index[index > big.index[-1]]
+    return index
+
+
 def _fig_coupon_basis_fitted(cb_basis: pd.DataFrame, agency: str) -> Optional[go.Figure]:
     response_cols = [
         c for c in cb_basis.columns
@@ -828,17 +847,19 @@ def _fig_coupon_basis_fitted(cb_basis: pd.DataFrame, agency: str) -> Optional[go
     for i, col in enumerate(cols_sorted):
         r, c = i // ncols + 1, i % ncols + 1
         Y, _, model = rv.run_coupon_basis_ols(cb_basis, col)
+        Y = Y.loc[_trim_to_main_sample(Y.index)]
+        fitted = model.fittedvalues.loc[Y.index]
         show_legend = i == 0
         fig.add_trace(
             go.Scatter(x=_xs(Y.index), y=_ys(Y), mode="lines", name="Actual",
                        line=dict(color="red", width=1.0), legendgroup="act",
-                       showlegend=show_legend),
+                       showlegend=show_legend, connectgaps=False),
             row=r, col=c,
         )
         fig.add_trace(
-            go.Scatter(x=_xs(Y.index), y=_ys(model.fittedvalues), mode="lines",
+            go.Scatter(x=_xs(Y.index), y=_ys(fitted), mode="lines",
                        name="Fitted", line=dict(color="blue", width=1.0),
-                       legendgroup="fit", showlegend=show_legend),
+                       legendgroup="fit", showlegend=show_legend, connectgaps=False),
             row=r, col=c,
         )
         resid_std = float(np.std(model.resid))
