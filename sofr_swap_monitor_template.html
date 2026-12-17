@@ -17,6 +17,7 @@ h2{font-size:1.05rem;line-height:1.3}
 .meta{margin-top:5px}
 .panel{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.matrix-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:14px}
 .wide{margin-bottom:14px}
 .table-scroll{overflow-x:auto;margin-top:10px}
 .table-scroll + h2{margin-top:16px}
@@ -43,7 +44,7 @@ a{color:#0f5b7b;text-underline-offset:3px}
 .reading{color:var(--muted);font-variant-numeric:tabular-nums}
 .method{max-width:1100px;margin-top:6px}
 #coverage{margin-bottom:10px}
-@media(max-width:1050px){.pair{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1050px){.pair,.matrix-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 <script>/*__PLOTLY__*/</script>
 </head>
@@ -55,9 +56,10 @@ a{color:#0f5b7b;text-underline-offset:3px}
 </header>
 <nav id="market-nav" class="market-nav" aria-label="Swap markets" hidden></nav>
 <p id="coverage" class="note" hidden></p>
-<div class="pair">
+<div class="matrix-grid">
   <section class="panel"><h2>Current par rates (%)</h2><div class="table-scroll" id="rates"></div></section>
   <section class="panel"><h2>Five-year z-scores</h2><div class="table-scroll" id="zscores"></div></section>
+  <section class="panel"><h2>250d vol (daily Δ, bp)</h2><div class="table-scroll" id="volatility"></div></section>
 </div>
 <section class="panel wide">
   <div class="bar"><h2>Swap rate history</h2><label>Structure<select id="structure"></select></label></div>
@@ -92,7 +94,7 @@ a{color:#0f5b7b;text-underline-offset:3px}
 </div>
 <p id="method" class="note method"></p>
 <p class="note method">† Forward start plus swap tenor exceeds the 20Y quote pillar. QuantLib extrapolates past that pillar, including any cash flows pushed past it by date adjustments.</p>
-<p class="note method">Rate z-scores use the displayed five-year history. Curve and fly z-scores use the latest 250 daily spread or fly values, including the latest close. All use sample standard deviation.</p>
+<p class="note method">Rate z-scores use the displayed five-year history. Volatility is the sample standard deviation of the latest 250 daily rate changes, expressed in basis points. Curve and fly z-scores use the latest 250 daily spread or fly values, including the latest close. All use sample standard deviation.</p>
 </main>
 <script>
 const data = /*__MARKET_DATA__*/;
@@ -164,13 +166,13 @@ for (const [id, defaultLabel] of Object.entries(picks)) {
   control.value = data.labels.indexOf(defaultLabel);
 }
 
-function drawMatrix(id, isZ) {
+function drawMatrix(id, mode) {
   const rows = data.startLabels.map((startLabel, row) => {
     const cells = data.tenors.map((_, column) => {
       const index = row * data.tenors.length + column;
-      const value = isZ ? data.z[index] : data.series[index][last];
-      const text = value === null ? "—" : isZ ? positiveSign(value) : value.toFixed(3);
-      const tint = isZ ? zTint(value) : "";
+      const value = mode === "z" ? data.z[index] : mode === "vol" ? data.vol[index] : data.series[index][last];
+      const text = value === null ? "—" : mode === "level" ? value.toFixed(3) : mode === "vol" ? value.toFixed(2) : positiveSign(value);
+      const tint = mode === "z" ? zTint(value) : "";
       const mark = extrapolated(index) ? "<sup>†</sup>" : "";
       return `<td style="${tint}"><button type="button" data-index="${index}" aria-pressed="false" aria-label="${name(index)} ${text}${mark ? " extrapolated" : ""}">${text}${mark}</button></td>`;
     }).join("");
@@ -280,8 +282,9 @@ function drawFly() {
   return drawChart("fly-chart", values, label, "bp", "#685487");
 }
 
-drawMatrix("rates", false);
-drawMatrix("zscores", true);
+drawMatrix("rates", "level");
+drawMatrix("zscores", "z");
+drawMatrix("volatility", "vol");
 byId("structure").addEventListener("change", drawHistory);
 for (const [type, spec] of Object.entries(spreadTypes)) {
   drawSpreadMatrix(type, false);

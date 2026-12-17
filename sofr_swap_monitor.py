@@ -76,9 +76,8 @@ def save_cache(path, spot, rates, node, market=SOFR):
 
     payload = dict(title=market.name, model=market.model, spot=sheet_data(spot), forwards=sheet_data(rates))
     with TemporaryDirectory(dir=path.parent, prefix='.workbook-') as work:
-        data, workbook = Path(work)/'data.json', Path(work)/path.name
-        data.write_text(json.dumps(payload, allow_nan=False), encoding='utf-8')
-        subprocess.run([node, str(HERE/'sofr_swap_workbook.mjs'), str(data), str(workbook)], check=True)
+        workbook = Path(work)/path.name
+        _write_workbook_openpyxl(workbook, spot, rates, market)
         stored_spot, stored_rates, stored_model = read_cache(workbook, market)
         if (stored_model != market.model or not stored_spot.index.equals(spot.index)
                 or not stored_rates.columns.equals(rates.columns)
@@ -86,6 +85,26 @@ def save_cache(path, spot, rates, node, market=SOFR):
                 or not np.allclose(stored_rates, rates, rtol=0, atol=1e-11)):
             raise RuntimeError('Excel cache failed its round-trip check')
         workbook.replace(path)
+
+
+def _write_workbook_openpyxl(path, spot, rates, market):
+    """Write the Excel cache without the Node/@oai/artifact-tool dependency."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, title, frame in (
+        ('Spot quotes', market.name, spot),
+        ('Forward rates', market.name, rates),
+    ):
+        ws = wb.create_sheet(name)
+        ws['B2'] = title
+        ws['B3'] = name
+        ws['B5'] = market.model or ''
+        ws.append(['Date', *frame.columns])
+        for day, row in (frame / 100).iterrows():
+            ws.append([day.to_pydatetime(), *row.tolist()])
+    wb.save(path)
 
 
 def price_curve(day, quotes, market=SOFR, structures=STRUCTURES):
@@ -141,6 +160,7 @@ def render(path, spot, rates, requested_end, market=SOFR):
     rates = spot_rates.join(rates)
     std = rates.std(ddof=1).replace(0, np.nan)
     zscores = (rates.iloc[-1] - rates.mean()) / std
+    volatility = rates.tail(251).diff().tail(250).std(ddof=1) * 100
     navigation = []
     if path.parent.resolve() == default_output(market):
         for other in MARKETS.values():
@@ -165,6 +185,7 @@ def render(path, spot, rates, requested_end, market=SOFR):
         'dates': rates.index.strftime('%Y-%m-%d').tolist(),
         'series': rates.to_numpy().T.tolist(),
         'z': zscores.astype(object).where(zscores.notna(), None).tolist(),
+        'vol': volatility.astype(object).where(volatility.notna(), None).tolist(),
         'end': requested_end.date().isoformat(), 'missing': missing_count,
     }
     template = (HERE/'sofr_swap_monitor_template.html').read_text(encoding='utf-8')
