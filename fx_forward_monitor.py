@@ -42,6 +42,7 @@ Output:
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import sys
@@ -243,9 +244,9 @@ def _pct_rank(s: pd.Series, window: int) -> float:
     return float((recent <= recent.iloc[-1]).mean() * 100.0)
 
 
-def _vol20d(s: pd.Series) -> float:
-    """Realized daily volatility: std of daily changes over the trailing 20 obs."""
-    diffs = s.dropna().diff().dropna().tail(20)
+def _daily_change_vol(s: pd.Series, window: int) -> float:
+    """Sample standard deviation of the latest daily changes."""
+    diffs = s.dropna().diff().dropna().tail(window)
     if len(diffs) < 2:
         return np.nan
     return float(diffs.std(ddof=1))
@@ -326,7 +327,7 @@ def build_stats(outrights: pd.DataFrame, points: pd.DataFrame,
                 # Forward buyer's roll-down carry: (spot - outright)/spot annualized;
                 # equals the base-terms rate differential on the quoted pair.
                 "carry_ann": float(-pts.iloc[-1] * cfg.pip_scale / spot_now * (12.0 / n) * 100.0),
-                "vol_20d": _vol20d(pts),
+                "vol_20d": _daily_change_vol(pts, 20),
                 "beta_spot": beta,
                 "r2_spot": r2,
             })
@@ -443,14 +444,40 @@ def _is_biz_day(d, joint, codes: tuple) -> bool:
     return True
 
 
-def _forward_bucket_dates(as_of: pd.Timestamp, cfg: PairCfg) -> List[pd.Timestamp]:
-    """FX-style dates: spot = as_of + 2 good business days on the joint calendar
-    (rolled forward over either currency's holidays), then each tenor end =
-    spot + nM, modified-following on the joint calendar. Returns 13 dates:
-    [spot, 1M, 2M, ..., 12M]."""
+def _adjust_hkd_date(day: pd.Timestamp, joint, modified_following: bool = True) -> pd.Timestamp:
     import QuantLib as ql
-    joint = _joint_calendar(cfg.calendar_codes)
+
+    def business_date(value: pd.Timestamp) -> bool:
+        return _is_biz_day(ql.Date(value.day, value.month, value.year), joint, ("US", "HK"))
+
+    adjusted = day
+    while not business_date(adjusted):
+        adjusted += pd.Timedelta(days=1)
+    if modified_following and adjusted.month != day.month:
+        adjusted = day
+        while not business_date(adjusted):
+            adjusted -= pd.Timedelta(days=1)
+    return adjusted
+
+
+def _forward_bucket_dates(as_of: pd.Timestamp, cfg: PairCfg, joint=None) -> List[pd.Timestamp]:
+    """Return spot and 1M–12M settlement dates using the pair's conventions."""
+    import QuantLib as ql
+    if joint is None:
+        joint = _joint_calendar(cfg.calendar_codes)
     codes = cfg.calendar_codes
+    if cfg.key == "USDHKD":
+        # Bloomberg BISL Table 1: HKD T+2, Spot Rule A, Month Rule A.
+        spot = _adjust_hkd_date(as_of + pd.offsets.BDay(2), joint, modified_following=False)
+        month_end = spot == _adjust_hkd_date(spot + pd.offsets.MonthEnd(0), joint)
+        dates = [spot]
+        for tenor in TENOR_MONTHS:
+            target = spot + pd.DateOffset(months=tenor)
+            if month_end:
+                target += pd.offsets.MonthEnd(0)
+            dates.append(_adjust_hkd_date(target, joint))
+        return dates
+
     # Spot: count 2 good business days forward from as_of.
     d = ql.Date(as_of.day, as_of.month, as_of.year)
     good = 0
@@ -468,6 +495,29 @@ def _forward_bucket_dates(as_of: pd.Timestamp, cfg: PairCfg) -> List[pd.Timestam
     return [pd.Timestamp(d.year(), d.month(), d.dayOfMonth()) for d in dates]
 
 
+def _hkd_backtest_payload(outrights: pd.DataFrame, cfg: PairCfg) -> dict:
+    """Embed observed USDHKD curves with exact settlement dates and 1M exit dates."""
+    joint = _joint_calendar(cfg.calendar_codes)
+    rows = {}
+    for day, curve in outrights[["Spot", *[f"{n}M" for n in TENOR_MONTHS]]].iterrows():
+        if pd.isna(curve["Spot"]) or _adjust_hkd_date(day, joint) != day:
+            continue
+        dates = _forward_bucket_dates(day, cfg, joint)
+        exit_day = _adjust_hkd_date(day + pd.DateOffset(months=1), joint)
+        rows[day.strftime("%Y-%m-%d")] = {
+            "dates": _xs(dates), "rates": _ys(curve), "exit": exit_day.strftime("%Y-%m-%d"),
+        }
+    return {"rows": rows, "pipScale": cfg.pip_scale, "asOf": outrights.index[-1].strftime("%Y-%m-%d")}
+
+
+def _bucket_day_counts(dates: List[pd.Timestamp]) -> List[int]:
+    return [(end - start).days for start, end in zip(dates, dates[1:])]
+
+
+def _daily_point_steps(levels, day_counts: List[int]) -> np.ndarray:
+    return np.diff(levels, prepend=0.0) / day_counts
+
+
 def fig_daily_pips(points: pd.DataFrame, cfg: PairCfg) -> go.Figure:
     """Implied daily forward points (pips/day) per bucket, drawn as a step
     function over actual FX dates: spot = T+2 joint-calendar business days,
@@ -475,21 +525,13 @@ def fig_daily_pips(points: pd.DataFrame, cfg: PairCfg) -> go.Figure:
     pts((n-1)M)) / actual calendar days in the bucket."""
     as_of = points.index[-1]
     bucket_dates = _forward_bucket_dates(as_of, cfg)
-    day_counts = [(bucket_dates[i + 1] - bucket_dates[i]).days
-                  for i in range(len(TENOR_MONTHS))]
-
-    def to_steps(levels: List[float]) -> List[float]:
-        steps, prev = [], 0.0
-        for p, days in zip(levels, day_counts):
-            steps.append((p - prev) / days)
-            prev = p
-        return steps
+    day_counts = _bucket_day_counts(bucket_dates)
 
     labels = [f"{n}M" for n in TENOR_MONTHS]
     ranges = [f"{bucket_dates[i]:%Y-%m-%d} to {bucket_dates[i + 1]:%Y-%m-%d} "
               f"({day_counts[i]}d)" for i in range(len(TENOR_MONTHS))]
-    current = to_steps([float(points[c].iloc[-1]) for c in labels])
-    median = to_steps([float(points[c].tail(Z_WINDOW).median()) for c in labels])
+    current = _daily_point_steps(points.loc[as_of, labels], day_counts)
+    median = _daily_point_steps(points[labels].tail(Z_WINDOW).median(), day_counts)
     # Bucket n covers dates[i]..dates[i+1]; with shape="hv" the value at the
     # left edge holds across the bucket.
     xs = bucket_dates[:-1]
@@ -532,6 +574,56 @@ def fig_daily_pips(points: pd.DataFrame, cfg: PairCfg) -> go.Figure:
                  "bucket n = (points(nM) − points((n−1)M)) / actual calendar days in bucket",
     )
     return fig
+
+
+def _daily_step_history(points: pd.DataFrame, cfg: PairCfg) -> pd.DataFrame:
+    labels = [f"{n}M" for n in TENOR_MONTHS]
+    joint = _joint_calendar(cfg.calendar_codes)
+    history = points[labels]
+    return pd.DataFrame(
+        [_daily_point_steps(levels, _bucket_day_counts(_forward_bucket_dates(day, cfg, joint)))
+         for day, levels in history.iterrows()],
+        index=history.index,
+        columns=labels,
+    )
+
+
+def _adjacent_step_table(steps: pd.DataFrame, differences: pd.DataFrame) -> str:
+    latest = steps.iloc[-1]
+    max_abs = differences.iloc[-1].abs().max()
+    rows = []
+    for pair in differences:
+        first, second = pair.split("×")
+        diff = differences[pair]
+        z = _zscore(diff, Z_WINDOW) if diff.count() >= Z_WINDOW else np.nan
+        level_color = _z_color(3 * diff.iloc[-1] / max_abs) if max_abs > 0 else None
+        vol_20d, vol_60d = (
+            _daily_change_vol(diff, window) if diff.count() > window else np.nan
+            for window in (20, 60)
+        )
+        values = [
+            (pair, None),
+            (_fmt(latest[first], "{:+.3f}"), None),
+            (_fmt(latest[second], "{:+.3f}"), None),
+            (_fmt(diff.iloc[-1], "{:+.3f}"), level_color),
+            (_fmt(z, "{:+.2f}"), _z_color(z)),
+            (_fmt(vol_20d, "{:.3f}"), None),
+            (_fmt(vol_60d, "{:.3f}"), None),
+        ]
+        cells = [f'<td style="background:{color}">{value}</td>' if color else f"<td>{value}</td>"
+                 for value, color in values]
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return (
+        '<h3>Adjacent step differences</h3><div class="table-wrap"><table class="data-table">'
+        '<thead><tr><th>Steps</th><th>First (pips/day)</th><th>Second (pips/day)</th>'
+        f'<th>First − second (pips/day)</th><th>{Z_WINDOW}d z-score</th>'
+        '<th>20d vol (pips/day)</th><th>60d vol (pips/day)</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+        f'<p class="note">The z-score uses the last {Z_WINDOW} daily observations including today. '
+        'Each historical step uses the settlement dates and calendar-day counts for its own quote date. '
+        'Volatility is the unannualized standard deviation of the last 20 or 60 daily changes '
+        'in the step difference. Green marks negative values and red marks positive values.</p>'
+    )
 
 
 def fig_history(label: str, s: pd.Series, unit: str, fmt: str,
@@ -1007,7 +1099,7 @@ def build_structure_stats(structs: "Dict[str, pd.Series]",
             "max_250d": float(recent.max()),
             "pct_rank": _pct_rank(s, Z_WINDOW),
             "z_250d": _zscore(s, Z_WINDOW),
-            "vol_20d": _vol20d(s),
+            "vol_20d": _daily_change_vol(s, 20),
             "beta_spot": beta,
             "r2_spot": r2,
         }
@@ -1191,6 +1283,203 @@ update();
 
 
 
+_HKD_BACKTEST_JS = r"""
+(() => {
+    const byId = id => document.getElementById('hkd-bt-' + id);
+    const {rows, pipScale, asOf, tenors} = JSON.parse(byId('data').textContent);
+    const observations = Object.entries(rows);
+    const controls = ['buy', 'sell', 'mode', 'notional', 'entry'].map(byId);
+    const [buy, sell, mode, notional, entry] = controls;
+    const spotByValueDate = new Map();
+    for (const [date, row] of observations) {
+        spotByValueDate.set(row.dates[0], {date, rate: row.rates[0]});
+    }
+
+    function forwardAt(row, date) {
+        const index = row.dates.findIndex(day => day >= date);
+        if (index < 0 || date < row.dates[0]) return null;
+        if (row.dates[index] === date) return row.rates[index];
+        const [left, right] = row.rates.slice(index - 1, index + 1);
+        if (left === null || right === null) return null;
+        const start = Date.parse(row.dates[index - 1]);
+        const weight = (Date.parse(date) - start) / (Date.parse(row.dates[index]) - start);
+        return left + weight * (right - left);
+    }
+
+    function evaluate(date, row, legs, hold) {
+        const exit = rows[row.exit];
+        if (legs[0] === legs[1] || (!hold && !exit)) return null;
+        const details = legs.map((tenor, i) => {
+            const settlement = row.dates[tenor];
+            const entryRate = row.rates[tenor];
+            const settled = hold || settlement <= row.exit;
+            const spot = settled && spotByValueDate.get(settlement);
+            const rateDate = settled ? spot?.date : row.exit;
+            const exitRate = settled ? spot?.rate : forwardAt(exit, settlement);
+            if (entryRate == null || exitRate == null || (hold && settlement > asOf)) return null;
+            const pips = (i === 0 ? 1 : -1) * (exitRate - entryRate) / pipScale;
+            return {settlement, entryRate, rateDate, exitRate, settled, pips};
+        });
+        if (details.some(leg => leg === null)) return null;
+        return {date, spot: row.dates[0], details, pnl: details[0].pips + details[1].pips};
+    }
+
+    const number = (value, decimals) => value.toLocaleString('en-US', {
+        minimumFractionDigits: decimals, maximumFractionDigits: decimals
+    });
+
+    function backtest(buyTenor, sellTenor, hold) {
+        const legs = [buyTenor, sellTenor];
+        return observations.map(([date, row]) => evaluate(date, row, legs, hold)).filter(Boolean);
+    }
+
+    function summarize(results) {
+        let total = 0;
+        let peak = 0;
+        let drawdown = 0;
+        let wins = 0;
+        for (const {pnl} of results) {
+            total += pnl;
+            peak = Math.max(peak, total);
+            drawdown = Math.max(drawdown, peak - total);
+            if (pnl > 0) wins++;
+        }
+        return {total, drawdown, mean: total / results.length, winPct: wins / results.length * 100};
+    }
+
+    function showSummary() {
+        tenors.slice(1).forEach((sellTenor, index) => {
+            const buyTenor = tenors[index];
+            const results = backtest(buyTenor, sellTenor, false);
+            const stats = summarize(results);
+            const fmt = (value, digits) => results.length ? number(value, digits) : '—';
+            const values = [
+                buyTenor + 'M×' + sellTenor + 'M',
+                number(results.length, 0),
+                fmt(stats.mean, 2),
+                results.length ? number(stats.winPct, 1) + '%' : '—',
+                fmt(stats.drawdown, 2),
+                stats.drawdown > 0 ? number(stats.total / stats.drawdown, 2) : '—'
+            ];
+            const row = byId('summary').insertRow();
+            for (const value of values) row.insertCell().textContent = value;
+        });
+    }
+
+    let trades = [];
+
+    function showTrade() {
+        const trade = trades[Number(entry.value)];
+        const size = notional.valueAsNumber;
+        byId('details').replaceChildren();
+        if (!trade) {
+            byId('trade').textContent = '';
+            return;
+        }
+        const hkd = size > 0 ? ' · HKD ' + number(trade.pnl * pipScale * size, 2) : '';
+        byId('trade').textContent = 'Entry spot date ' + trade.spot
+            + ' · Total P&L ' + number(trade.pnl, 2) + ' pips' + hkd;
+        trade.details.forEach((leg, i) => {
+            const row = byId('details').insertRow();
+            for (const value of [
+                i === 0 ? 'Buy USD' : 'Sell USD', leg.settlement, number(leg.entryRate, 5),
+                leg.rateDate, leg.settled ? 'Settlement spot' : 'Same-date forward closeout',
+                number(leg.exitRate, 5), number(leg.pips, 2)
+            ]) row.insertCell().textContent = value;
+        });
+    }
+
+    function update() {
+        const selectedDate = entry.selectedOptions[0]?.textContent;
+        trades = backtest(Number(buy.value), Number(sell.value), mode.value === 'settlement');
+        entry.replaceChildren(...trades.map((trade, i) => new Option(trade.date, i)));
+        const selected = trades.findIndex(trade => trade.date === selectedDate);
+        entry.selectedIndex = selected >= 0 ? selected : trades.length - 1;
+        entry.disabled = !trades.length;
+        const stats = byId('stats');
+        if (trades.length) {
+            const {mean, winPct} = summarize(trades);
+            stats.textContent = trades.length + ' overlapping entries · Mean '
+                + number(mean, 2) + ' pips · Positive ' + number(winPct, 1) + '%';
+        } else {
+            stats.textContent = buy.value === sell.value ? 'Choose two different tenors.'
+                : 'No completed entries with quotes for both legs.';
+        }
+        Plotly.react(byId('chart'), [{
+            x: trades.map(trade => trade.date), y: trades.map(trade => trade.pnl),
+            type: 'scatter', mode: 'lines', line: {color: '#174a6e'},
+            hovertemplate: '%{x|%Y-%m-%d} · %{y:.2f} pips<extra></extra>'
+        }], {
+            height: 390, margin: {l: 60, r: 30, t: 20, b: 55},
+            xaxis: {title: 'Entry trade date', type: 'date'},
+            yaxis: {title: 'P&L (pips)', zerolinecolor: '#64748b'}
+        }, {responsive: true, displaylogo: false});
+        showTrade();
+    }
+
+    [buy, sell, mode].forEach(control => control.addEventListener('change', update));
+    notional.addEventListener('input', showTrade);
+    entry.addEventListener('change', showTrade);
+    showSummary();
+    update();
+})();
+"""
+
+
+def _hkd_backtest_section(outrights: pd.DataFrame, cfg: PairCfg) -> str:
+    if cfg.key != "USDHKD":
+        return ""
+
+    def options(default: int) -> str:
+        return "".join(
+            f'<option value="{n}"{" selected" if n == default else ""}>{n}M</option>'
+            for n in TENOR_MONTHS
+        )
+
+    payload = json.dumps({**_hkd_backtest_payload(outrights, cfg), "tenors": TENOR_MONTHS},
+                         separators=(",", ":"))
+    return f"""
+<section class="section" id="usdhkd-backtest">
+<h2>USD/HKD Forward Backtest</h2>
+<h3>Adjacent tenor spreads · 1M close</h3>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th>Buy × sell</th><th>Trades</th><th>Mean P&amp;L (pips)</th><th>Win ratio</th>
+<th>Max drawdown (pips)</th><th>Total P&amp;L / max drawdown</th></tr></thead>
+<tbody id="hkd-bt-summary"></tbody>
+</table></div>
+<p class="note">Win ratio is the share of trades with positive P&amp;L. Drawdown is the largest peak-to-trough
+decline in cumulative closed-trade P&amp;L, starting from zero. The trades can overlap.</p>
+<div class="flycombo-controls">
+<label>Buy USD <select id="hkd-bt-buy">{options(6)}</select></label>
+<label>Sell USD <select id="hkd-bt-sell">{options(7)}</select></label>
+<label>Exit <select id="hkd-bt-mode">
+<option value="close">Close after 1 month</option>
+<option value="settlement">Hold to both settlements</option>
+</select></label>
+<label>USD per leg <input id="hkd-bt-notional" type="number" min="1" value="1000000" style="width:110px"></label>
+</div>
+<p id="hkd-bt-stats" aria-live="polite"></p>
+<div id="hkd-bt-chart" class="chart"></div>
+<div class="flycombo-controls"><label>Inspect entry <select id="hkd-bt-entry"></select></label>
+<span id="hkd-bt-trade" aria-live="polite"></span></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th>Leg</th><th>Settlement</th><th>Entry outright</th><th>Exit quote date</th>
+<th>Exit benchmark</th><th>Exit outright</th><th>P&amp;L (pips)</th></tr></thead>
+<tbody id="hkd-bt-details"></tbody>
+</table></div>
+<p class="note">Entries use Bloomberg historical spot and forward points on common U.S. and Hong Kong business days. Spot advances two weekdays
+and rolls to a common U.S. and Hong Kong settlement day. Contract dates are counted from spot using
+modified following with month-end preservation. The one-month exit is measured from the entry trade date
+and uses modified following. Live legs close against the original settlement date by linear interpolation
+between adjacent quoted maturities, including spot. Settled legs use the historical spot quote
+with the same value date. The settlement view sums the two spot-offset leg P&amp;Ls.
+Missing quotes and out-of-range dates are skipped. Figures exclude discounting, funding and execution costs.</p>
+<script type="application/json" id="hkd-bt-data">{payload}</script>
+<script>{_HKD_BACKTEST_JS}</script>
+</section>
+"""
+
+
 _CSS = """
 :root{--ink:#17202a;--muted:#64748b;--line:#d9e2ec;--panel:#fff;--bg:#eef2f6;--accent:#174a6e}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Arial,sans-serif}
@@ -1330,9 +1619,7 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
           "meaningful for floating pairs. The Spot row has no "
           "points series, so its range stats are dashed out (its outright is shown "
           "for reference only). The → date beneath each outright is the forward "
-          "maturity: latest quote date + 2 good business days (T+2 settlement) "
-          "on the joint currency holiday calendar, + tenor months "
-          "modified-following).</p>"
+          "maturity, calculated from the T+2 spot value date using the pair's settlement rules.</p>"
         + quote_note_html
         + "</section>"
     )
@@ -1343,22 +1630,9 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
         + "</section>"
     )
 
-    daily_pips_section = (
-        '<section class="section"><h2>Implied Daily Forward Points (Step Function)</h2>'
-        + builder.fig_block(fig_daily_pips(points, cfg), always=True)
-        + '<p class="note">Each step shows the implied daily accrual of forward '
-          "points inside that bucket over actual FX dates: spot = as-of + 2 good "
-          "business days on the joint holiday calendar of both currencies (rolled "
-          "forward over either currency's holidays), and each tenor end = spot + "
-          "nM with modified-following adjustment on the same joint calendar. "
-          "Step height = (points(nM) − points((n−1)M)) / actual calendar days in "
-          "the bucket; hover shows each bucket's exact dates and length. A step "
-          "above/below the dashed 250d-median step means that segment of the "
-          "curve is accreting points faster/slower than usual.</p></section>"
-    )
-
     def _history_dropdown(group: str, series_map: "Dict[str, pd.Series]",
-                          default: str, title_prefix: str) -> str:
+                          default: str, title_prefix: str, unit: str = "pips",
+                          fmt: str = "+.1f", show_spot: bool = True) -> str:
         options = "".join(
             f'<option value="{html.escape(name)}"{" selected" if name == default else ""}>'
             f"{html.escape(name)}</option>"
@@ -1368,9 +1642,9 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
         for name, series in series_map.items():
             hidden = "" if name == default else ' style="display:none"'
             fig = fig_history(
-                name, series, "pips", "+.1f",
+                name, series, unit, fmt,
                 what=f"{title_prefix} {name}", pair=cfg.pair,
-                spot=outrights["Spot"],
+                spot=outrights["Spot"] if show_spot else None,
             )
             block_parts.append(
                 f'<div class="struct-block" data-group="{group}" data-struct="{html.escape(name)}"{hidden}>'
@@ -1382,6 +1656,26 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
             f'<select class="struct-select" data-group="{group}">{options}</select></label></div>'
             + "".join(block_parts)
         )
+
+    steps = _daily_step_history(points, cfg)
+    differences = {
+        f"{first}×{second}": steps[first] - steps[second]
+        for first, second in zip(steps.columns, steps.columns[1:])
+    }
+    daily_pips_section = (
+        '<section class="section" id="daily-forward-points"><h2>Implied Daily Forward Points (Step Function)</h2>'
+        + builder.fig_block(fig_daily_pips(points, cfg), always=True)
+        + '<p class="note">Each step shows the implied daily accrual of forward '
+          "points inside that bucket over actual FX settlement dates. "
+          "Step height = (points(nM) − points((n−1)M)) / actual calendar days in "
+          "the bucket; hover shows each bucket's exact dates and length. A step "
+          "above/below the dashed 250d-median step means that segment of the "
+          "curve is accreting points faster/slower than usual.</p>"
+        + _adjacent_step_table(steps, pd.DataFrame(differences))
+        + _history_dropdown("adjacent-steps", differences, "6M×7M", "Adjacent step difference",
+                            unit="pips/day", fmt="+.3f", show_spot=False)
+        + "</section>"
+    )
 
     # Tenor history section (points per tenor; Spot shows the outright)
     tenor_labels = ["Spot"] + [f"{n}M" for n in TENOR_MONTHS]
@@ -1483,6 +1777,7 @@ def build_html(cfg: PairCfg, hist: pd.DataFrame, outrights: pd.DataFrame,
 <div class="tb-sub">as of {as_of}  |  {html.escape(cfg.methodology)}</div></nav>
 <main>
 {summary_section}
+{_hkd_backtest_section(outrights, cfg)}
 {fixing_section}
 {curve_section}
 {daily_pips_section}
